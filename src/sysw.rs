@@ -223,10 +223,15 @@ pub fn recycle_bin_size() -> Option<(u64, u64)> {
 
 /// Ouvre une cible (fichier, dossier, URL, .lnk, shell:...) via le verbe « open ».
 pub fn open(target: &str, args: Option<&str>, cwd: Option<&Path>) -> Result<(), String> {
+    open_verbe("open", target, args, cwd)
+}
+
+/// `runas` : en administrateur (Windows demande l'accord) ; `openas` : choisir l'appli.
+pub fn open_verbe(verbe: &str, target: &str, args: Option<&str>, cwd: Option<&Path>) -> Result<(), String> {
     let t = wide(OsStr::new(target));
     let a = args.map(|s| wide(OsStr::new(s)));
     let d = cwd.map(|p| wide(p.as_os_str()));
-    let verb = wide(OsStr::new("open"));
+    let verb = wide(OsStr::new(verbe));
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
@@ -238,6 +243,9 @@ pub fn open(target: &str, args: Option<&str>, cwd: Option<&Path>) -> Result<(), 
     // Le shell préfère un thread COM initialisé ; un échec (déjà initialisé autrement) est sans gravité.
     unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        if unsafe { GetLastError() } == ERROR_CANCELLED {
+            return Ok(()); // « Non » à la demande de Windows : rien à signaler
+        }
         return Err(tr!("Impossible d'ouvrir « {cible} » (erreur {code}).", cible = target, code = unsafe { GetLastError() }));
     }
     Ok(())

@@ -70,7 +70,26 @@ pub enum Action {
     Remplir(String),
     /// Un espace de travail : ouvrir, fermer, basculer, enregistrer.
     Espace(CmdEspace),
+    /// Montrer une fenêtre ouverte (poignée et programme : revérifiés au moment d'agir).
+    Fenetre { h: isize, exe: String },
+    /// La fermer poliment (`WM_CLOSE`), après confirmation.
+    FermerFenetre { h: isize, exe: String },
+    /// Menu d'actions d'un résultat.
+    Fichier { cmd: CmdFichier, chemin: String },
+    /// Épingler ou désépingler le résultat dont le menu est ouvert.
+    Epingler,
     Rien,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CmdFichier {
+    /// Lancer même si l'appli tourne déjà.
+    Nouvelle,
+    Admin,
+    CopierChemin,
+    /// Montrer dans Files (son exe).
+    Files(String),
+    OuvrirAvec,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -149,6 +168,8 @@ pub enum Req {
     Formats(String),
     /// Fichiers copiés dans le presse-papiers (pour « convertir »).
     PressePapiers,
+    /// Fenêtres ouvertes, la dernière utilisée d'abord.
+    Fenetres,
 }
 
 /// Apps maison trouvées, avec ce que leur CLI sait faire (règle 4 : absente = entrée masquée).
@@ -251,6 +272,7 @@ pub struct Ctx<'a> {
     pub snippets: &'a BTreeMap<String, String>,
     pub snippets_clip: &'a [SnippetClip],
     pub espaces: &'a [Espace],
+    pub mots: &'a [crate::mots::Mot],
     pub projets: &'a [PathBuf],
     pub apps: &'a Apps,
     pub sel: Option<&'a str>,
@@ -312,15 +334,7 @@ pub fn clavier_inverse(q: &str) -> String {
 }
 
 fn url(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.trim().bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
-            b' ' => o.push('+'),
-            _ => o.push_str(&format!("%{b:02X}")),
-        }
-    }
-    o
+    crate::mots::encoder(s, true)
 }
 
 fn web(titre: &str, sous: &str, u: String) -> Res {
@@ -495,28 +509,23 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     };
     let a_espace = q.contains(' ');
 
+    // Recherches web et commandes de l'utilisateur.
+    if let Some(m) = crate::mots::trouver(cx.mots, &tete)
+        && let Some(r) = crate::mots::resultat(m, reste, a_espace)
+    {
+        let mut v = vec![r];
+        if !m.demande() {
+            v.extend(general(q, brut, cx, reqs, true)); // le mot seul ne cache rien
+        }
+        return v;
+    }
+
     // Mots clairs (français et anglais) : même résultat que la lettre ; les résultats normaux restent dessous.
     let mot = mot_cle(&tete, reste, a_espace, cx, reqs);
     if !mot.is_empty() {
         let mut v = mot;
         v.extend(general(q, brut, cx, reqs, !matches!(socle::fuzzy::fold(&tete).as_str(), "convertir" | "convert")));
         return v;
-    }
-
-    // Préfixes web.
-    if a_espace {
-        let web_pref = match tete.as_str() {
-            "g" => Some(("Google", "https://www.google.com/search?q=")),
-            "yt" => Some(("YouTube", "https://www.youtube.com/results?search_query=")),
-            "gh" => Some(("GitHub", "https://github.com/search?q=")),
-            _ => None,
-        };
-        if let Some((nom, base)) = web_pref {
-            if reste.is_empty() {
-                return vec![Res::new(Ico::Web, tr!("{nom} : tape ta recherche", nom = nom), "", Action::Rien)];
-            }
-            return vec![web(&tr!("{nom} : {q}", nom = nom, q = reste), tr!("Recherche web"), format!("{base}{}", url(reste)))];
-        }
     }
 
     // Branché sur les apps maison.
@@ -538,6 +547,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         }
         "t" if cx.apps.taches_cli => return taches(reste, cx, reqs),
         "n" if cx.apps.penombre_cli => return penombre(reste, cx, reqs),
+        "f" if a_espace => return fenetres(reste, cx, reqs),
         "k" if a_espace => return tuer(reste, cx, reqs),
         "p" if a_espace => {
             return trier(chercher(reste, cx, Some(Genre::Jeu), 8), reste, cx);
@@ -640,6 +650,7 @@ fn mot_cle(tete: &str, reste: &str, a_espace: bool, cx: &Ctx, reqs: &mut Vec<Req
         "projet" | "project" => "d",
         "serveur" | "server" => "k",
         "session" => "c",
+        "fenetre" | "fenetres" | "window" | "windows" => "f",
         "niveau" | "level" | "ecran" | "screen" => "n",
         "mode" | "scene" => return scenes(reste, cx),
         "micro" | "mic" => return micro(reste, cx),
@@ -958,6 +969,63 @@ fn snippet_champs(exe: &str, s: &SnippetClip, valeurs: &str) -> Res {
     Res::new(Ico::Copier, tr!("Copier « {nom} »", nom = s.nom), sous, Action::Sortie { exe: exe.into(), args })
 }
 
+/// `f <titre>` : les fenêtres ouvertes ; Entrée la montre, Maj+Entrée la ferme (après confirmation).
+fn fenetres(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
+    let v = asyncs(cx, &Req::Fenetres, reqs);
+    let mut s: Vec<(i32, Res)> = v.into_iter().filter_map(|r| if q.is_empty() { Some((0, r)) } else { socle::fuzzy::score(&format!("{} {}", r.titre, r.sous), q).map(|s| (s, r)) }).collect();
+    if s.is_empty() && reqs.is_empty() {
+        return vec![Res::new(Ico::App, tr!("Aucune fenêtre ouverte"), q, Action::Rien)];
+    }
+    s.sort_by(|a, b| b.0.cmp(&a.0));
+    s.into_iter().map(|x| x.1).collect()
+}
+
+/// Ce qu'on peut faire d'un résultat (Ctrl+K ou →).
+pub fn actions_de(r: &Res, apps: &Apps, epingle: bool) -> Vec<Res> {
+    if r.action == Action::Rien {
+        return vec![];
+    }
+    let mut premiere = Res::new(Ico::Repeter, tr!("Ouvrir"), "", r.action.clone());
+    premiere.confirmer = r.confirmer;
+    let mut v = vec![premiere];
+    let mut p = |ico, t: &str, a: Action| v.push(Res::new(ico, t, "", a));
+    if let Some(a @ Action::FermerFenetre { .. }) = &r.alt {
+        p(Ico::Tuer, tr!("Fermer la fenêtre"), a.clone());
+    } else if let Action::Ouvrir { cible, args: None, .. } = &r.action {
+        let f = |cmd| Action::Fichier { cmd, chemin: cible.clone() };
+        let bas = cible.to_lowercase();
+        let appli = bas.ends_with(".exe") || bas.ends_with(".lnk");
+        let programme = appli || [".bat", ".cmd", ".msc"].iter().any(|e| bas.ends_with(e));
+        let disque = bas.as_bytes().get(1) == Some(&b':') || bas.starts_with(r"\\");
+        if disque && appli || cible.starts_with(crate::sources::DOSSIER_APPLIS) {
+            p(Ico::App, tr!("Ouvrir une nouvelle instance"), f(CmdFichier::Nouvelle));
+        }
+        if disque {
+            if programme {
+                p(Ico::Commande, tr!("Lancer en administrateur"), f(CmdFichier::Admin));
+            }
+            match &apps.files {
+                Some(x) => p(Ico::Dossier, tr!("Afficher dans Files"), f(CmdFichier::Files(x.to_string_lossy().into_owned()))),
+                None => p(Ico::Dossier, tr!("Afficher dans l'Explorateur"), Action::Reveler(cible.clone())),
+            }
+            p(Ico::Copier, tr!("Copier le chemin"), f(CmdFichier::CopierChemin));
+            if !programme && r.ico != Ico::Dossier {
+                p(Ico::Fichier, tr!("Ouvrir avec…"), f(CmdFichier::OuvrirAvec));
+            }
+        } else if cible.contains("://") {
+            p(Ico::Copier, tr!("Copier l'adresse"), Action::Copier(cible.clone()));
+        }
+    }
+    if !matches!(r.action, Action::Fenetre { .. }) {
+        p(Ico::Commande, if epingle { tr!("Désépingler") } else { tr!("Épingler") }, Action::Epingler);
+    }
+    let section = format!("{} · {}", tr!("Actions"), r.titre);
+    for x in v.iter_mut() {
+        x.section = Some(section.clone());
+    }
+    v
+}
+
 fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "'"))
 }
@@ -1152,6 +1220,7 @@ mod tests {
         snippets: BTreeMap<String, String>,
         snippets_clip: Vec<SnippetClip>,
         espaces: Vec<Espace>,
+        mots: Vec<crate::mots::Mot>,
         projets: Vec<PathBuf>,
         apps: Apps,
         asyncs: HashMap<Req, Vec<Res>>,
@@ -1167,11 +1236,11 @@ mod tests {
         let index = socle::fuzzy::Index::from_iter(items.iter().map(|i| i.nom.as_str()));
         let mut snippets = BTreeMap::new();
         snippets.insert("mail".to_string(), "moi@exemple.fr".to_string());
-        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], espaces: vec![], projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
+        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], espaces: vec![], mots: crate::mots::defaut(), projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
     }
 
     fn cx<'a>(m: &'a Monde, derniere: Option<&'a Res>) -> Ctx<'a> {
-        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, espaces: &m.espaces, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
+        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, espaces: &m.espaces, mots: &m.mots, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
     }
 
     #[test]
@@ -1307,6 +1376,54 @@ mod tests {
         let (r, reqs) = requete("n", &cx(&m, None));
         assert_eq!(reqs, vec![Req::PenombreEtat]);
         assert_eq!(r.len(), 8);
+    }
+
+    #[test]
+    fn mots_personnels() {
+        let mut m = monde();
+        m.mots.push(crate::mots::Mot { mot: "chrome".into(), nom: "Mon site".into(), cible: "https://exemple.fr".into(), args: vec![] });
+        let (r, _) = requete("chrome", &cx(&m, None));
+        assert_eq!(r[0].titre, "Mon site");
+        assert!(r.iter().any(|x| x.titre == "Google Chrome"), "l'appli du même nom reste là");
+        m.mots.clear();
+        let (r, _) = requete("g rust", &cx(&m, None));
+        assert!(r.iter().all(|x| x.ico != Ico::Web), "entrée retirée : « g » n'est plus une recherche");
+    }
+
+    #[test]
+    fn fenetres_par_titre() {
+        let mut m = monde();
+        let (_, reqs) = requete("f ", &cx(&m, None));
+        assert_eq!(reqs, vec![Req::Fenetres]);
+        let f = |h: isize, t: &str| {
+            let mut r = Res::new(Ico::App, t, "Appli", Action::Fenetre { h, exe: r"C:\x\a.exe".into() });
+            r.alt = Some(Action::FermerFenetre { h, exe: r"C:\x\a.exe".into() });
+            r
+        };
+        m.asyncs.insert(Req::Fenetres, vec![f(1, "Facture octobre"), f(2, "Boîte de réception")]);
+        let (r, _) = requete("f recep", &cx(&m, None));
+        assert_eq!(r[0].action, Action::Fenetre { h: 2, exe: r"C:\x\a.exe".into() }, "la bonne d'abord (fautes de frappe tolérées)");
+        let (r, _) = requete("f zzzz", &cx(&m, None));
+        assert!(r.len() == 1 && r[0].action == Action::Rien);
+        let (r, _) = requete("fenetre ", &cx(&m, None));
+        assert_eq!(r.iter().filter(|x| matches!(x.action, Action::Fenetre { .. })).count(), 2);
+        let a = actions_de(&r[0], &m.apps, false);
+        assert!(a.iter().any(|x| matches!(x.action, Action::FermerFenetre { .. })) && a.iter().all(|x| x.action != Action::Epingler));
+    }
+
+    #[test]
+    fn menu_d_actions_selon_le_resultat() {
+        let mut apps = Apps::default();
+        let o = |ico, c: &str| Res::new(ico, "X", "", Action::Ouvrir { cible: c.into(), args: None, dossier: None });
+        let noms = |r: &Res, a: &Apps| actions_de(r, a, false).into_iter().map(|x| x.titre).collect::<Vec<_>>();
+        assert_eq!(noms(&o(Ico::App, r"C:\x\a.lnk"), &apps), ["Ouvrir", "Ouvrir une nouvelle instance", "Lancer en administrateur", "Afficher dans l'Explorateur", "Copier le chemin", "Épingler"]);
+        apps.files = Some(r"C:\f\Files.exe".into());
+        assert_eq!(noms(&o(Ico::Fichier, r"C:\x\a.txt"), &apps), ["Ouvrir", "Afficher dans Files", "Copier le chemin", "Ouvrir avec…", "Épingler"]);
+        assert_eq!(noms(&o(Ico::Dossier, r"C:\x"), &apps), ["Ouvrir", "Afficher dans Files", "Copier le chemin", "Épingler"]);
+        assert_eq!(noms(&o(Ico::App, r"shell:AppsFolder\F!A"), &apps), ["Ouvrir", "Ouvrir une nouvelle instance", "Épingler"]);
+        assert_eq!(noms(&o(Ico::Web, "https://exemple.fr"), &apps), ["Ouvrir", "Copier l'adresse", "Épingler"]);
+        assert!(noms(&Res::new(Ico::App, "X", "", Action::Rien), &apps).is_empty());
+        assert!(actions_de(&commandes(&apps)[1], &apps, false)[0].confirmer, "la veille demande toujours confirmation");
     }
 
     #[test]

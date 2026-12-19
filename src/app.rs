@@ -128,10 +128,8 @@ const PREFIXES: &[(&str, &str, socle::icons::Icon)] = &[
     ("t", "Tasks", socle::icons::Icon::Check),
     ("n", "Control", socle::icons::Icon::Moon),
     ("k", "Lookout", socle::icons::Icon::Bolt),
+    ("f", "Fenêtres", socle::icons::Icon::Panel),
     ("c", "Claude", socle::icons::Icon::Terminal),
-    ("g", "Google", socle::icons::Icon::Link),
-    ("yt", "YouTube", socle::icons::Icon::Play),
-    ("gh", "GitHub", socle::icons::Icon::Git),
 ];
 
 /// Ctrl+1…9 : lancer la n-ième ligne.
@@ -203,6 +201,9 @@ pub struct Settings {
     /// `;nom` → texte copié.
     #[serde(default)]
     pub snippets: BTreeMap<String, String>,
+    /// Recherches web et commandes personnelles (voir `mots.rs`).
+    #[serde(default = "crate::mots::defaut")]
+    pub mots: Vec<crate::mots::Mot>,
     #[serde(default)]
     pub derniere: Option<Res>,
     /// Mises à jour (socle) : vérification quotidienne et date de la dernière.
@@ -238,7 +239,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
 
@@ -308,6 +309,7 @@ fn donnees_test() -> Option<Donnees> {
     if let Some(c) = t.exes.get("clip") {
         (apps.memoire, apps.memoire_snippets) = (Some(c.clone()), true);
     }
+    apps.files = t.exes.get("files").cloned();
     if let Some(v) = t.exes.get("viewer") {
         (apps.viewer, apps.viewer_convert) = (Some(v.clone()), true);
     }
@@ -324,6 +326,14 @@ struct CleVerre {
     capture: u64,
     fond: Fond,
     teintes: Teintes,
+}
+
+/// Menu d'actions : son résultat, et la barre à retrouver en le fermant.
+struct Menu {
+    res: Res,
+    q: String,
+    prefixe: Option<String>,
+    i: usize,
 }
 
 enum MsgVerre {
@@ -380,6 +390,8 @@ enum Evt {
     Espace(crate::espace::Resultat),
     /// Fin d'une conversion Viewer : chemin du fichier créé.
     Converti(Result<Option<String>, String>),
+    /// Fenêtre fermée depuis la liste.
+    Fermee(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
     Action(Result<Option<String>, String>, Appris, Option<Res>),
     Icone(String, Option<crate::icones::Img>),
@@ -427,7 +439,11 @@ pub struct App {
     /// Texte remplacé par le code (Tab, puce, complétion) : remettre le curseur à la fin.
     curseur_fin: bool,
     /// Préfixe affiché en puce dans le champ (`p`, `y`…) ; `q` ne contient alors que le reste.
-    prefixe: Option<&'static str>,
+    prefixe: Option<String>,
+    /// Menu d'actions ouvert sur un résultat (Ctrl+K, →).
+    menu: Option<Menu>,
+    /// Le curseur est à la fin de la saisie (→ ouvre alors le menu d'actions).
+    au_bout: bool,
     /// Icônes Windows et jaquettes : clé `Res::img` → texture (None = en cours ou introuvable).
     icones: HashMap<String, Option<egui::TextureHandle>>,
     tx_ico: Sender<String>,
@@ -548,6 +564,8 @@ impl App {
             focus: true,
             curseur_fin: false,
             prefixe: None,
+            menu: None,
+            au_bout: false,
             icones: HashMap::new(),
             tx_ico,
             bilan: None,
@@ -671,6 +689,7 @@ impl App {
         self.relire_snippets();
         self.relire_snippets_clip();
         self.converti = None;
+        self.menu = None;
         self.q.clear();
         self.prefixe = None;
         if socle::testmode::enabled() {
@@ -707,14 +726,14 @@ impl App {
 
     /// Texte complet de la requête (préfixe en puce + saisie).
     fn texte(&self) -> String {
-        match self.prefixe {
+        match &self.prefixe {
             Some(p) => format!("{p} {}", self.q),
             None => self.q.clone(),
         }
     }
 
     fn vide(&self) -> bool {
-        self.prefixe.is_none() && self.q.trim().is_empty()
+        self.prefixe.is_none() && self.menu.is_none() && self.q.trim().is_empty()
     }
 
     fn dispo(&self, t: &str) -> bool {
@@ -731,20 +750,26 @@ impl App {
 
     /// `p hades` tapé en entier : la tête passe en puce si l'app correspondante est là.
     fn normaliser(&mut self) {
-        if self.prefixe.is_some() {
+        if self.prefixe.is_some() || self.menu.is_some() {
             return;
         }
         let Some((tete, reste)) = self.q.split_once(' ') else { return };
         let tete = tete.to_lowercase();
         if let Some(&(t, _, _)) = PREFIXES.iter().find(|x| x.0 == tete && self.dispo(x.0)) {
-            self.prefixe = Some(t);
+            self.prefixe = Some(t.to_string());
             self.q = reste.to_string();
+        } else if crate::mots::trouver(&self.s.mots, &tete).is_some_and(|m| m.demande()) {
+            self.q = reste.to_string();
+            self.prefixe = Some(tete);
         }
     }
 
-    fn puces(&self) -> Vec<(&'static str, &'static str, socle::icons::Icon)> {
-        let mut v: Vec<_> = PREFIXES.iter().copied().filter(|x| !matches!(x.0, "yt" | "gh") && (x.0 != "k" || self.d.apps.vigie.is_some()) && self.dispo(x.0)).collect();
-        v.push((";", "Snippets", socle::icons::Icon::Copy));
+    /// Préfixes rappelés sous la barre : (tête, nom).
+    fn puces(&self) -> Vec<(String, String)> {
+        let mut v: Vec<_> = PREFIXES.iter().filter(|x| (x.0 != "k" || self.d.apps.vigie.is_some()) && self.dispo(x.0)).map(|x| (x.0.to_string(), libelle_puce(x.1))).collect();
+        // la première recherche de l'utilisateur (les autres sont dans les réglages)
+        v.extend(self.s.mots.iter().enumerate().find(|(i, m)| m.demande() && m.refus(&self.s.mots[..*i]).is_none()).map(|(_, m)| (m.mot.trim().to_lowercase(), m.nom().to_lowercase())));
+        v.push((";".into(), libelle_puce("Snippets")));
         v
     }
 
@@ -795,7 +820,7 @@ impl App {
 
     /// Épingle ou désépingle un résultat (clic droit, Ctrl+P). L'ordre d'épinglage est gardé.
     fn basculer_epingle(&mut self, r: &Res) {
-        if matches!(r.action, Action::Rien) || r.cle.as_deref() == Some("maj") {
+        if matches!(r.action, Action::Rien | Action::Fenetre { .. }) || r.cle.as_deref() == Some("maj") {
             return;
         }
         match self.epingle(r) {
@@ -836,7 +861,11 @@ impl App {
 
     fn calculer(&mut self) {
         let t0 = Instant::now();
-        let (mut res, reqs) = {
+        let (mut res, reqs) = if let Some(m) = &self.menu {
+            let mut v = moteur::actions_de(&m.res, &self.d.apps, self.epingle(&m.res).is_some());
+            v.retain(|r| self.q.trim().is_empty() || mots_commencent(&r.titre, &self.q));
+            (v, vec![])
+        } else {
             let d = &self.d;
             let cx = moteur::Ctx {
                 items: &d.items,
@@ -846,6 +875,7 @@ impl App {
                 snippets: &self.s.snippets,
                 snippets_clip: &self.snippets_clip,
                 espaces: &self.s.espaces,
+                mots: &self.s.mots,
                 projets: &d.projets,
                 apps: &d.apps,
                 sel: self.sel.as_deref(),
@@ -867,7 +897,7 @@ impl App {
         };
         // Commandes d'apparence du socle : la barre tient lieu de palette Ctrl+K.
         let t = self.texte();
-        if self.assistant.is_none() && self.prefixe.is_none() && t.trim().chars().count() >= 3 {
+        if self.assistant.is_none() && self.menu.is_none() && self.prefixe.is_none() && t.trim().chars().count() >= 3 {
             for c in self.hab.commandes().into_iter().filter(|c| c.enabled && mots_commencent(&format!("{} {}", c.group, c.label), t.trim())) {
                 res.push(Res::new(Ico::Commande, c.label, tr!("Launcher · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
@@ -975,6 +1005,7 @@ impl App {
                         Evt::Async(r, v.into_iter().map(|x| x.1).collect())
                     });
                 }
+                Req::Fenetres => self.fond(move || Evt::Async(r, Self::fenetres_ouvertes())),
                 _ => {
                     let apps = self.d.apps.clone();
                     self.fond(move || {
@@ -1088,6 +1119,14 @@ impl App {
                     Ok(None) => {}
                     Err(e) => self.msg = Some((e, true)),
                 },
+                Evt::Fermee(r) => {
+                    self.msg = match r {
+                        Ok(m) => m.map(|m| (m, false)),
+                        Err(e) => Some((e, true)),
+                    };
+                    self.asyncs.remove(&Req::Fenetres);
+                    changer = true;
+                }
                 Evt::Action(r, appris, derniere) => {
                     if let Err(e) = r {
                         self.msg = Some((e, true));
@@ -1151,6 +1190,7 @@ impl App {
             && let Ok(s) = serde_json::from_slice::<Settings>(&b)
         {
             self.s.snippets = s.snippets;
+            self.s.mots = s.mots;
             if s.langue != self.s.langue {
                 self.s.langue = s.langue;
                 self.changer_langue();
@@ -1171,23 +1211,90 @@ impl App {
     fn choisir(&mut self, i: usize, alt: bool) {
         let Some(r) = self.res.get(i).cloned() else { return };
         let action = if alt { r.alt.clone().unwrap_or(r.action.clone()) } else { r.action.clone() };
+        let fermer = matches!(action, Action::FermerFenetre { .. });
         if r.cle.as_deref() == Some("maj") {
             self.maj_installer();
             return;
         }
-        if r.confirmer && self.confirm != Some(i) {
+        if (r.confirmer || fermer) && self.confirm != Some(i) {
             self.confirm = Some(i);
-            self.msg = Some((tr!("Entrée encore pour confirmer : {t}", t = r.titre), false));
+            self.msg = Some((if fermer && alt { tr!("Maj+Entrée encore pour fermer : {t}", t = r.titre) } else { tr!("Entrée encore pour confirmer : {t}", t = r.titre) }, false));
             return;
         }
         self.confirmer_vu(r.confirmer);
         self.confirm = None;
+        // Menu d'actions : c'est son résultat qui agit, appris sous la requête d'origine.
+        if let Some(m) = self.menu.take() {
+            (self.q, self.prefixe) = (m.q, m.prefixe);
+            self.curseur_fin = true;
+            if action == Action::Epingler {
+                self.basculer_epingle(&m.res);
+            } else {
+                self.calculer();
+                self.executer(m.res, action);
+            }
+            return;
+        }
         self.executer(r, action);
         self.confirme_vu = false;
     }
 
     fn confirmer_vu(&mut self, vu: bool) {
         self.confirme_vu = vu;
+    }
+
+    /// Ouvre le menu d'actions du résultat choisi.
+    fn ouvrir_menu(&mut self) {
+        let Some(r) = self.res.get(self.i).filter(|r| self.assistant.is_none() && r.action != Action::Rien && r.cle.as_deref() != Some("maj")) else { return };
+        self.menu = Some(Menu { res: r.clone(), q: std::mem::take(&mut self.q), prefixe: self.prefixe.take(), i: self.i });
+        self.msg = None;
+        self.focus = true;
+        self.calculer();
+    }
+
+    fn fermer_menu(&mut self) {
+        let Some(m) = self.menu.take() else { return };
+        (self.q, self.prefixe, self.curseur_fin) = (m.q, m.prefixe, true);
+        self.calculer();
+        self.i = m.i.min(self.res.len().saturating_sub(1));
+    }
+
+    /// Fenêtres ouvertes (sauf la nôtre), de la dernière utilisée à la plus ancienne.
+    fn fenetres_ouvertes() -> Vec<Res> {
+        let moi = std::process::id();
+        Self::systeme_espaces()
+            .fenetres()
+            .into_iter()
+            .filter(|f| f.pid != moi)
+            .map(|f| {
+                let nom = std::path::Path::new(&f.exe).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut r = Res::new(Ico::App, f.titre, nom, Action::Fenetre { h: f.h, exe: f.exe.clone() });
+                r.alt = Some(Action::FermerFenetre { h: f.h, exe: f.exe.clone() });
+                r.img = Some(format!("p:{}", f.exe));
+                r.section = Some(tr!("Fenêtres ouvertes").into());
+                r
+            })
+            .collect()
+    }
+
+    /// Montre ou ferme une fenêtre de la liste, si c'est toujours celle de ce programme.
+    fn agir_fenetre(sys: &dyn crate::espace::Systeme, h: isize, exe: &str, fermer: bool) -> Result<Option<String>, String> {
+        let la = || sys.fenetres().iter().any(|f| f.h == h && f.exe.eq_ignore_ascii_case(exe));
+        if !la() {
+            return Err(tr!("Cette fenêtre n'est plus ouverte").into());
+        }
+        if !fermer {
+            return sys.montrer(h).map(|_| None);
+        }
+        sys.fermer(h)?;
+        // l'appli peut demander d'enregistrer : on regarde une seconde si la fenêtre part
+        for _ in 0..10 {
+            sys.attendre(100);
+            if !la() {
+                return Ok(Some(tr!("Fenêtre fermée").into()));
+            }
+        }
+        Ok(Some(tr!("Toujours ouverte : l'appli demande peut-être d'enregistrer").into()))
     }
 
     /// Systèmes des espaces : le vrai, ou en test un système muet (aucune vraie fenêtre ni aucun vrai processus).
@@ -1277,7 +1384,19 @@ impl App {
     /// Exécute l'action d'un résultat (de la liste ou d'une carte de l'accueil).
     fn executer(&mut self, r: Res, action: Action) {
         match &action {
-            Action::Rien => return,
+            Action::Rien | Action::Epingler => return,
+            Action::Fenetre { h, exe } => {
+                let (h, exe) = (*h, exe.clone());
+                self.cacher = true;
+                self.fond(move || Evt::Fait(Self::agir_fenetre(&*Self::systeme_espaces(), h, &exe, false)));
+                return;
+            }
+            Action::FermerFenetre { h, exe } => {
+                let (h, exe) = (*h, exe.clone());
+                self.msg = Some(("…".into(), false));
+                self.fond(move || Evt::Fermee(Self::agir_fenetre(&*Self::systeme_espaces(), h, &exe, true)));
+                return;
+            }
             Action::Remplir(t) => {
                 self.q = t.clone();
                 self.prefixe = None;
@@ -1379,7 +1498,7 @@ impl App {
         let mut asyncs = HashMap::new();
         let clip = integr::snippets_clip(&d.apps);
         for _ in 0..2 {
-            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, espaces: &s.espaces, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
+            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, espaces: &s.espaces, mots: &s.mots, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
             let (res, reqs) = moteur::requete(q, &cx);
             let lent: Vec<Req> = reqs.into_iter().filter(|r| !matches!(r, Req::Fichiers(_))).collect();
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
@@ -1411,12 +1530,14 @@ impl App {
         }
         // Accueil sans recherche (ou réglages ouverts) : rien de caché n'est lancé au clavier.
         let n = if self.accueil && (self.apparence || self.vide()) { 0 } else { self.res.len() };
-        let retour_vide = self.q.is_empty() && self.prefixe.is_some();
-        let (bas, haut, maj_entree, ctrl_entree, numero, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
+        let retour_vide = self.q.is_empty() && (self.prefixe.is_some() || self.menu.is_some());
+        let (au_bout, menu) = (self.au_bout && !self.vide(), self.menu.is_some());
+        let (bas, haut, actions, maj_entree, ctrl_entree, numero, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
             let maj_entree = i.consume_key(Modifiers::SHIFT, Key::Enter);
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::COMMAND, Key::K) || (au_bout && !menu && i.consume_key(Modifiers::NONE, Key::ArrowRight)),
                 maj_entree,
                 i.consume_key(Modifiers::COMMAND, Key::Enter),
                 CHIFFRES.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)),
@@ -1439,15 +1560,23 @@ impl App {
             self.i = (self.i + n - 1) % n;
             self.confirm = None;
         }
-        if retour {
+        if menu && (retour || actions) {
+            self.fermer_menu();
+            return;
+        } else if retour {
             self.prefixe = None;
             self.calculer();
+        } else if actions && n > 0 {
+            self.ouvrir_menu();
+            return;
         }
         if echap {
             if self.assistant.is_some() {
                 self.assistant = None;
                 self.q.clear();
                 self.calculer();
+            } else if menu {
+                self.fermer_menu();
             } else if self.apparence {
                 self.apparence = false;
             } else if self.vide() && self.accueil {
@@ -1460,7 +1589,7 @@ impl App {
                 self.calculer();
             }
         }
-        if tab && n > 0 && let Some(r) = self.res.get(self.i) {
+        if tab && n > 0 && !menu && let Some(r) = self.res.get(self.i) {
             // Complète avec le titre (utile pour « d proj », « p jeu ») ; pour un projet, son seul nom.
             let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre).to_string();
             self.q = if self.prefixe.is_some() { format!("{nom} ") } else { nom };
@@ -1942,22 +2071,24 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(rc).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| self.maj.pastille(ui, &p));
             droite = rc.left() - 10.0;
         }
-        if let Some(pf) = self.prefixe {
-            let lib = PREFIXES.iter().find(|x| x.0 == pf).map_or("", |x| x.1);
-            let g = ui.painter().layout_no_wrap(pf.to_string(), gras(15.0), p.on_accent);
+        if let Some(pf) = self.prefixe.clone() {
+            let lib = PREFIXES.iter().find(|x| x.0 == pf).map(|x| tr!(x.1).to_string()).or_else(|| crate::mots::trouver(&self.s.mots, &pf).map(|m| m.nom().to_string())).unwrap_or_default();
+            let g = ui.painter().layout_no_wrap(pf, gras(15.0), p.on_accent);
             let rc = Rect::from_min_size(pos2(x0, cy - 14.0), vec2((g.size().x + 18.0).max(30.0), 28.0));
             ui.painter().add(egui::Shadow { offset: [0, 2], blur: 10, spread: 0, color: p.accent.gamma_multiply(0.5) }.as_shape(rc, egui::CornerRadius::same(14)));
             ui.painter().rect_filled(rc, 14.0, p.accent);
             ui.painter().galley(rc.center() - g.size() / 2.0, g, p.on_accent);
             x0 = rc.right() + 10.0;
-            let r = ui.painter().text(pos2(droite, cy), egui::Align2::RIGHT_CENTER, tr!(lib), FontId::proportional(13.0), p.muted);
+            let r = ui.painter().text(pos2(droite, cy), egui::Align2::RIGHT_CENTER, lib, FontId::proportional(13.0), p.muted);
             droite = r.left() - 12.0;
         }
         let edit_rect = Rect::from_min_max(pos2(x0, cy - taille * 0.7), pos2(droite, cy + taille * 0.7));
         let avant = self.q.clone();
         let invite = self.assistant.as_ref().map(|a| a.invite());
-        let aide = match self.prefixe {
+        let aide = match self.prefixe.as_deref() {
             _ if invite.is_some() => invite.as_deref().unwrap_or_default(),
+            _ if self.menu.is_some() => tr!("Action"),
+            Some("f") => tr!("Titre de la fenêtre"),
             Some("p") => tr!("Jeu"),
             Some("d") => tr!("Projet"),
             Some("k") => tr!("Serveur ou :port"),
@@ -2002,6 +2133,7 @@ impl App {
             etat.store(ui.ctx(), resp.id);
             ui.ctx().request_repaint();
         }
+        self.au_bout = resp.has_focus() && egui::TextEdit::load_state(ui.ctx(), resp.id).and_then(|e| e.cursor.char_range()).is_some_and(|c| c.is_empty() && usize::from(c.primary.index) == self.q.chars().count());
         if self.focus {
             resp.request_focus();
             self.focus = false;
@@ -2014,7 +2146,7 @@ impl App {
 
     /// Ce que Tab ajouterait à la saisie : la fin du nom du résultat choisi s'il commence par elle.
     fn completion(&self) -> Option<String> {
-        let r = self.res.get(self.i)?;
+        let r = self.res.get(self.i).filter(|_| self.menu.is_none())?;
         let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre);
         let q = self.q.trim_end();
         let (nf, qf) = (nom.to_lowercase(), q.to_lowercase());
@@ -2081,7 +2213,7 @@ impl App {
                         clic = Some((k, ui.input(|i| i.modifiers.shift)));
                     }
                     let epingle = self.epingle(r).is_some();
-                    if !matches!(r.action, Action::Rien) {
+                    if self.menu.is_none() && !matches!(r.action, Action::Rien | Action::Fenetre { .. }) {
                         rep.context_menu(|ui| {
                             let t = if epingle { tr!("Désépingler") } else { tr!("Épingler") };
                             if ui.button(format!("{t}   Ctrl+P")).clicked() {
@@ -2127,7 +2259,8 @@ impl App {
                     let mut touches: Vec<(String, &str)> = vec![];
                     if actif {
                         if self.confirm == Some(k) {
-                            touches.push(("↵".into(), tr!("confirmer")));
+                            let maj = matches!(r.alt, Some(Action::FermerFenetre { .. }));
+                            touches.push((if maj { format!("{} ↵", tr!("Maj")) } else { "↵".into() }, tr!("confirmer")));
                         } else {
                             let projet = r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) && !action;
                             touches.push(("↵".into(), if projet { tr!("code") } else { tr!("ouvrir") }));
@@ -2136,7 +2269,7 @@ impl App {
                                 let app = matches!(alt, Action::Ouvrir { cible, .. } if cible.to_lowercase().ends_with(".exe"));
                                 let nom = match alt {
                                     Action::Espace(moteur::CmdEspace::Pause(_)) => tr!("pause"),
-                                    Action::Espace(_) => tr!("fermer"),
+                                    Action::Espace(_) | Action::FermerFenetre { .. } => tr!("fermer"),
                                     _ if app => tr!("app"),
                                     _ => tr!("dossier"),
                                 };
@@ -2241,7 +2374,7 @@ impl App {
             None => {
                 let maj = format!("{} ↵", tr!("Maj"));
                 let mut x = pied.left() + 20.0;
-                for (k, l) in [("↵", tr!("ouvrir")), (maj.as_str(), tr!("dossier")), ("Tab", tr!("compléter")), ("↑↓", tr!("choisir")), (tr!("Échap"), tr!("fermer"))] {
+                for (k, l) in [("↵", tr!("ouvrir")), (maj.as_str(), tr!("dossier")), ("Ctrl K", tr!("actions")), ("Tab", tr!("compléter")), ("↑↓", tr!("choisir")), (tr!("Échap"), tr!("fermer"))] {
                     let gl = ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), p.muted);
                     let kw = largeur_touche(ui.painter(), k);
                     if x + kw + 5.0 + gl.size().x > pied.left() + place {
@@ -2258,20 +2391,19 @@ impl App {
         // --- Préfixes rappelés sous la barre, sur le bureau (pastilles sombres) ---
         let mut puce_clic = None;
         let mut x = barre.left() + 12.0;
-        for (t, lib, _) in self.puces() {
-            let nom = libelle_puce(lib);
+        for (t, nom) in self.puces() {
             let g = ui.painter().layout_no_wrap(format!("{t}  {nom}"), FontId::proportional(12.5), Color32::WHITE);
             let rc = Rect::from_min_size(pos2(x, barre.bottom() + 16.0), vec2(g.size().x + 20.0, 28.0));
             if rc.right() > barre.right() {
                 break;
             }
-            let rep = ui.interact(rc, ui.scope_id().with(("puce", t)), Sense::click());
-            let choisie = self.prefixe == Some(t);
+            let rep = ui.interact(rc, ui.scope_id().with(("puce", &t)), Sense::click());
+            let choisie = self.prefixe.as_ref() == Some(&t);
             let fond = if rep.hovered() || choisie { Color32::BLACK.gamma_multiply(0.55) } else { Color32::BLACK.gamma_multiply(0.35) };
             ui.painter().rect_filled(rc, 14.0, fond);
             ui.painter().rect_stroke(rc, 14.0, egui::Stroke::new(1.0, if choisie { p.accent } else { Color32::WHITE.gamma_multiply(0.16) }), egui::StrokeKind::Inside);
-            ui.painter().text(pos2(rc.left() + 10.0, rc.center().y), egui::Align2::LEFT_CENTER, t, gras(12.5), p.accent);
-            let gt = ui.painter().layout_no_wrap(t.to_string(), gras(12.5), Color32::WHITE).size().x;
+            ui.painter().text(pos2(rc.left() + 10.0, rc.center().y), egui::Align2::LEFT_CENTER, &t, gras(12.5), p.accent);
+            let gt = ui.painter().layout_no_wrap(t.clone(), gras(12.5), Color32::WHITE).size().x;
             ui.painter().text(pos2(rc.left() + (14.0 + gt).max(24.0), rc.center().y), egui::Align2::LEFT_CENTER, nom, FontId::proportional(12.5), Color32::WHITE.gamma_multiply(0.9));
             if rep.clicked() {
                 puce_clic = Some(t);
@@ -2289,11 +2421,12 @@ impl App {
             return;
         }
         if let Some(t) = puce_clic {
+            self.menu = None;
             if t == ";" {
                 self.q = ";".into();
                 self.prefixe = None;
             } else {
-                self.prefixe = PREFIXES.iter().find(|x| x.0 == t).map(|x| x.0);
+                self.prefixe = Some(t);
             }
             self.focus = true;
             self.curseur_fin = true;
@@ -2340,6 +2473,61 @@ impl App {
         }
     }
 
+    /// Recherches web et commandes personnelles : une ligne par entrée (mot, nom, adresse ou
+    /// programme), et ses arguments dessous pour un programme.
+    fn reglage_mots(&mut self, ui: &mut Ui) {
+        use socle::ui::bouton::Bouton;
+        let p = self.pal;
+        ui.label(egui::RichText::new(tr!("Recherches et commandes")).size(socle::theme::taille::TITRE).strong());
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(format!("{} {{query}}", tr!("Tape le mot, un espace, puis ton texte. Il remplace"))).size(12.0).color(p.muted));
+        ui.add_space(6.0);
+        let (mut change, mut retirer) = (false, None);
+        let toutes = self.s.mots.clone();
+        let champ = |ui: &mut Ui, t: &mut String, aide: &str, l: f32| ui.add(egui::TextEdit::singleline(t).hint_text(aide).desired_width(l)).changed();
+        for (i, m) in self.s.mots.iter_mut().enumerate() {
+            let programme = !m.cible.trim().is_empty() && !m.adresse();
+            ui.horizontal(|ui| {
+                change |= champ(ui, &mut m.mot, tr!("mot"), 46.0);
+                change |= champ(ui, &mut m.nom, tr!("nom"), 84.0);
+                let l = (ui.available_width() - 52.0).max(80.0);
+                change |= champ(ui, &mut m.cible, tr!("adresse ou programme"), l);
+                if Bouton::icone(socle::icons::Icon::Close).invisible(true).hauteur(22.0).infobulle(tr!("Retirer")).show(ui, &p).clicked() {
+                    retirer = Some(i);
+                }
+            });
+            if programme {
+                ui.horizontal(|ui| {
+                    ui.add_space(54.0);
+                    // le texte tapé est gardé tel quel pendant la saisie (espaces, guillemet ouvert)
+                    let id = egui::Id::unique("lanceur-args").with(i);
+                    let mut t = ui.data(|d| d.get_temp::<String>(id)).filter(|t| crate::mots::lire_args(t) == m.args).unwrap_or_else(|| crate::mots::ecrire_args(&m.args));
+                    let l = (ui.available_width() - 52.0).max(80.0);
+                    if champ(ui, &mut t, tr!("arguments"), l) {
+                        m.args = crate::mots::lire_args(&t);
+                        ui.data_mut(|d| d.insert_temp(id, t));
+                        change = true;
+                    }
+                });
+            }
+            if let Some(r) = m.refus(&toutes[..i]) {
+                ui.label(egui::RichText::new(r).size(12.0).color(p.del));
+            }
+            ui.add_space(4.0);
+        }
+        if let Some(i) = retirer {
+            self.s.mots.remove(i);
+            change = true;
+        }
+        if Bouton::secondaire(tr!("Ajouter")).avec_icone(socle::icons::Icon::Plus).show(ui, &p).clicked() {
+            self.s.mots.push(crate::mots::Mot::default());
+            change = true;
+        }
+        if change {
+            self.saver.touch();
+        }
+    }
+
     pub fn erreur(&mut self, e: String) {
         self.msg = Some((e, true));
     }
@@ -2356,6 +2544,20 @@ impl App {
             }
             return;
         }
+        // Captures : `menu:<requête>` ouvre le menu d'actions du 1er résultat ; `fermer:<titre>`
+        // demande à fermer la 1re fenêtre (sans confirmer).
+        if let Some(r) = q.strip_prefix("menu:") {
+            self.taper(r);
+            self.ouvrir_menu();
+            return;
+        }
+        if let Some(r) = q.strip_prefix("fermer:") {
+            (self.prefixe, self.q) = (Some("f".into()), r.to_string());
+            self.asyncs.insert(Req::Fenetres, Self::fenetres_ouvertes());
+            self.calculer();
+            self.choisir(0, true);
+            return;
+        }
         self.q = q.to_string();
         self.prefixe = None;
         self.normaliser();
@@ -2369,7 +2571,7 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)
@@ -2543,7 +2745,7 @@ mod tests {
         // Textes passés par une variable : invisibles pour `missing`.
         let variables = PREFIXES.iter().map(|p| p.1).chain(["Snippets", "Jour", "Soir", "Nuit", "Grotte", "o", "Ko", "Mo", "Go", "To", "j", "sem", "an", "tasse"]);
         // Identiques dans les deux langues : pas besoin d'une ligne.
-        let pareils = ["Tube", "Clip", "Tasks", "Control", "Lookout", "Claude", "Google", "YouTube", "GitHub", "Snippets"];
+        let pareils = ["Tube", "Clip", "Tasks", "Control", "Lookout", "Claude", "Snippets"];
         for k in variables.filter(|k| !pareils.contains(k)) {
             assert!(EN.lines().any(|l| l.starts_with(&format!("{k} = "))), "sans anglais : {k}");
         }
@@ -2566,6 +2768,50 @@ mod tests {
         assert_eq!(integr::lire_chiffres("ecran\t5\nconcentre\t3\n"), [Some(5), None, None]);
         assert_eq!(duree(312), "5 h 12");
         assert_eq!(duree(52), "52 min");
+    }
+
+    #[test]
+    fn fermer_une_fenetre_de_la_liste() {
+        use crate::espace::{Ecran, EtatFen, Fenetre, Rect, Systeme};
+        // fausses fenêtres : `fermer` retire celle d'une appli qui accepte
+        struct Faux(std::cell::RefCell<Vec<(isize, &'static str)>>);
+        impl Systeme for Faux {
+            fn fenetres(&self) -> Vec<Fenetre> {
+                self.0.borrow().iter().map(|(h, e)| Fenetre { h: *h, pid: 1, exe: e.to_string(), titre: "t".into(), rect: Rect::default(), etat: EtatFen::Normal }).collect()
+            }
+            fn ecrans(&self) -> Vec<Ecran> {
+                vec![]
+            }
+            fn lancer(&self, _: &str, _: &[String], _: Option<&str>) -> Result<(), String> {
+                Err(String::new())
+            }
+            fn url(&self, _: &str) -> Result<(), String> {
+                Err(String::new())
+            }
+            fn placer(&self, _: isize, _: Rect, _: EtatFen) -> Result<(), String> {
+                Err(String::new())
+            }
+            fn fermer(&self, h: isize) -> Result<(), String> {
+                self.0.borrow_mut().retain(|x| x.0 != h || x.1 == "tetu.exe");
+                Ok(())
+            }
+            fn montrer(&self, _: isize) -> Result<(), String> {
+                Ok(())
+            }
+            fn cli(&self, _: &str, _: &[&str]) -> Result<(i32, String), String> {
+                Err(String::new())
+            }
+            fn ecoute(&self, _: u16) -> bool {
+                false
+            }
+            fn attendre(&self, _: u64) {}
+        }
+        let f = Faux(vec![(1, "a.exe"), (2, "tetu.exe")].into());
+        assert!(App::agir_fenetre(&f, 1, "autre.exe", true).is_err(), "poignée reprise par un autre programme : rien");
+        assert_eq!(App::agir_fenetre(&f, 1, "A.exe", false), Ok(None));
+        assert_eq!(App::agir_fenetre(&f, 1, "a.exe", true), Ok(Some("Fenêtre fermée".into())));
+        assert!(App::agir_fenetre(&f, 2, "tetu.exe", true).is_ok_and(|m| m.is_some_and(|m| m.starts_with("Toujours ouverte"))));
+        assert!(App::agir_fenetre(&f, 1, "a.exe", false).is_err());
     }
 
     #[test]

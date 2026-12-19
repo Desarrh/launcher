@@ -84,6 +84,12 @@ pub fn programme_du_raccourci(chemin: &str) -> Option<String> {
     cible_lnk(chemin).filter(|(p, args)| args.is_empty() && p.to_lowercase().ends_with(".exe")).map(|x| x.0)
 }
 
+/// Fichier visé par un raccourci.
+pub fn cible_du_raccourci(chemin: &str) -> Option<String> {
+    com();
+    cible_lnk(chemin).map(|x| x.0)
+}
+
 /// Cible d'un .lnk (pour éviter la flèche de raccourci), si elle existe sur disque, et ses arguments.
 fn cible_lnk(chemin: &str) -> Option<(String, String)> {
     use windows::Win32::Foundation::HWND;

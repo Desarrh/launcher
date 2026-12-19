@@ -12,6 +12,7 @@ mod fond;
 mod icones;
 mod integr;
 mod moteur;
+mod mots;
 mod reglages_windows;
 #[cfg(feature = "capture")]
 mod script;

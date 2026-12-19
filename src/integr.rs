@@ -1,6 +1,6 @@
 //! Les apps autour : détection (règle 4 : absente ou trop ancienne = entrée masquée), travaux lents
 //! demandés par le moteur (`Req`) et exécution des actions. Tout tourne sur des threads de fond.
-use crate::moteur::{Action, Apps, Ico, Req, Res, Sys};
+use crate::moteur::{Action, Apps, CmdFichier, Ico, Req, Res, Sys};
 use crate::sysw;
 use socle::tr;
 use std::path::{Path, PathBuf};
@@ -174,6 +174,7 @@ pub fn faire(r: &Req, apps: &Apps) -> Vec<Res> {
         Req::Sorties => sorties(apps),
         Req::Formats(ext) => formats(ext, apps),
         Req::PressePapiers => presse_papiers(),
+        Req::Fenetres => vec![], // lues par l'app (système simulé en essai)
         Req::TachesComprendre(t) => taches_comprendre(t, apps),
         Req::TachesLister(q) => taches_lister(q.as_deref(), apps),
         Req::PenombreEtat => penombre_etat(apps),
@@ -526,6 +527,18 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
         Action::Ouvrir { cible, args, dossier } => sysw::open(cible, args.as_deref(), dossier.as_deref().map(Path::new)).map(|_| None),
         Action::Reveler(p) => sysw::reveal(Path::new(p)).map(|_| None),
         Action::Copier(t) => sysw::set_clipboard(t).map(|_| Some(tr!("Copié dans le presse-papiers").into())),
+        Action::Fichier { cmd, chemin } => {
+            // un raccourci du menu Démarrer : c'est son programme qu'on montre et qu'on copie
+            let vrai = || if chemin.to_lowercase().ends_with(".lnk") { crate::icones::cible_du_raccourci(chemin) } else { None }.unwrap_or_else(|| chemin.clone());
+            match cmd {
+                CmdFichier::Nouvelle => sysw::open(chemin, None, None).map(|_| None),
+                CmdFichier::Admin => sysw::open_verbe("runas", chemin, None, None).map(|_| None),
+                CmdFichier::OuvrirAvec => sysw::open_verbe("openas", chemin, None, None).map(|_| None),
+                CmdFichier::CopierChemin => sysw::set_clipboard(&vrai()).map(|_| Some(tr!("Copié dans le presse-papiers").into())),
+                CmdFichier::Files(exe) => sysw::open(exe, Some(&format!("/select,\"{}\"", vrai())), None).map(|_| None),
+            }
+        }
+        Action::Fenetre { .. } | Action::FermerFenetre { .. } | Action::Epingler => Ok(None), // faits par l'app
         Action::Espace(_) => Err(tr!("Les espaces s'utilisent depuis la barre").into()),
         Action::Lancer { exe, args } => sysw::lancer(Path::new(exe), args).map(|_| None),
         Action::Sortie { exe, args } => {

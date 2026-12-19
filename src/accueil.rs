@@ -130,6 +130,7 @@ impl App {
             snippets: &self.s.snippets,
             snippets_clip: &self.snippets_clip,
             espaces: &self.s.espaces,
+            mots: &self.s.mots,
             projets: &d.projets,
             apps: &d.apps,
             sel: None,
@@ -404,6 +405,8 @@ impl App {
                     self.hab.reglages_perso(ui);
                     ui.add_space(14.0);
                     self.reglage_raccourci(ui);
+                    ui.add_space(14.0);
+                    self.reglage_mots(ui);
                     // captures : bas de la colonne (thèmes, raccourcis)
                     if socle::testmode::enabled() && std::env::var_os("LANCEUR_DEFILER").is_some() {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
