@@ -659,7 +659,11 @@ impl App {
 
     fn recharger(&mut self) {
         self.charge_le = Instant::now();
-        self.fond(move || Evt::Donnees(Arc::new(charger(true))));
+        self.fond(move || {
+            // la barre s'ouvre peut-être en ce moment : la lecture (dossier des applis du Store) attend qu'elle soit là
+            std::thread::sleep(Duration::from_secs(2));
+            Evt::Donnees(Arc::new(charger(true)))
+        });
     }
 
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
