@@ -132,6 +132,26 @@ impl Systeme for Reel {
         if unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) } == 0 { Err("fermeture refusée".into()) } else { Ok(()) }
     }
 
+    fn montrer(&self, h: isize) -> Result<(), String> {
+        let h = h as HWND;
+        unsafe {
+            if IsWindow(h) == 0 {
+                return Err("fenêtre disparue".into());
+            }
+            if IsIconic(h) != 0 {
+                ShowWindowAsync(h, SW_RESTORE);
+            }
+            // refusé par Windows (rare : une autre appli a pris la main) : le bouton de la barre des tâches clignote
+            SetForegroundWindow(h);
+        }
+        Ok(())
+    }
+
+    fn appli_store(&self, f: &Fenetre) -> Option<String> {
+        // UWP : la fenêtre est tenue par ApplicationFrameHost, qui y inscrit l'identifiant de l'appli
+        sysw::appli_store(f.pid).or_else(|| crate::icones::appli_de_fenetre(f.h))
+    }
+
     fn cli(&self, exe: &str, args: &[&str]) -> Result<(i32, String), String> {
         sysw::run_capture(Path::new(exe), args, Duration::from_secs(20))
     }
@@ -156,6 +176,10 @@ mod tests {
         assert!(ecrans.iter().any(|e| e.primaire) && ecrans.iter().all(|e| e.zone.l > 0 && e.zone.h > 0 && !e.nom.is_empty()));
         let ws = Reel.fenetres();
         eprintln!("{} écran(s), {} fenêtre(s)", ecrans.len(), ws.len());
+        // l'identifiant des applis du Store se lit sans toucher aux fenêtres (seul le compte est affiché)
+        let store: Vec<String> = ws.iter().filter_map(|w| Reel.appli_store(w)).collect();
+        eprintln!("{} d'applis du Store, dont {} UWP", store.len(), ws.iter().filter(|w| w.exe.ends_with("ApplicationFrameHost.exe")).count());
+        assert!(store.iter().all(|i| i.contains('!')));
         assert!(ws.iter().all(|w| w.h != 0 && !w.exe.is_empty() && !w.titre.trim().is_empty()));
     }
 

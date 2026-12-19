@@ -2,6 +2,7 @@
 # Launcher. La clé est le texte français ; l'anglais est écrit à la main (US, sentence case).
 
 # Commandes
+Réglages de Windows = Windows settings
 Verrouiller = Lock
 Windows · verrouiller la session = Windows · lock your PC
 Veille = Sleep

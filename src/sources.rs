@@ -1,4 +1,4 @@
-//! Ce qu'on peut lancer : apps du menu Démarrer, apps maison (`C:\Dev\*\dist`), jeux, projets,
+//! Ce qu'on peut lancer : apps du menu Démarrer, apps maison (`<racine>\*\dist`), jeux, projets,
 //! fichiers et dossiers. Tout est lu sur un thread de fond ; rien ici ne touche à l'interface.
 use serde::{Deserialize, Serialize};
 use socle::tr;
@@ -27,6 +27,9 @@ pub struct Item {
     pub id: Option<String>,
 }
 
+/// Dossier virtuel de Windows où chaque appli s'ouvre par son identifiant.
+pub const DOSSIER_APPLIS: &str = "shell:AppsFolder\\";
+
 /// Dossier des projets de dev : celui qui contient les applis, où qu'il soit.
 pub fn racine_dev() -> PathBuf {
     std::env::var_os("LANCEUR_DEV").map(PathBuf::from).or_else(socle::voisines::racine).unwrap_or_else(|| PathBuf::from("C:\\Dev"))
@@ -36,13 +39,20 @@ fn env(k: &str) -> Option<PathBuf> {
     std::env::var_os(k).map(PathBuf::from)
 }
 
-/// Apps (menu Démarrer + apps maison) et jeux, dédoublonnés par nom.
-pub fn items() -> Vec<Item> {
+/// Apps (menu Démarrer + apps maison) et jeux, dédoublonnés par nom ; `store` : aussi les applis du
+/// Microsoft Store (plusieurs secondes si la machine est chargée : jamais au démarrage).
+pub fn items(store: bool) -> Vec<Item> {
     let mut v = Vec::new();
     jeux(&mut v); // avant le menu Démarrer : le jeu gagne sur son raccourci
     maison(&mut v);
     for d in [env("APPDATA").map(|a| a.join("Microsoft\\Windows\\Start Menu\\Programs")), env("ProgramData").map(|a| a.join("Microsoft\\Windows\\Start Menu\\Programs"))].into_iter().flatten() {
         menu_demarrer(&d, 0, &mut v);
+    }
+    if store {
+        v.extend(crate::icones::applis_store().into_iter().map(|(nom, id)| {
+            let cible = format!("{DOSSIER_APPLIS}{id}");
+            Item { genre: Genre::App, nom, img: Some(format!("p:{cible}")), cible, detail: "App".into(), id: None }
+        }));
     }
     let mut vus = std::collections::HashSet::new();
     v.retain(|i| vus.insert(socle::fuzzy::fold(&i.nom)));
@@ -93,7 +103,7 @@ fn doublon_renomme(dist: &Path, nom: &str) -> bool {
     RENOMMES.iter().any(|(ancien, nouveau)| n == *ancien && dist.join(format!("{nouveau}.exe")).is_file())
 }
 
-/// Apps Rust de l'utilisateur : `C:\Dev\*\dist\*.exe` (sans les anciennes versions), plus Ultimate.
+/// Apps Rust de l'utilisateur : `<racine>\*\dist\*.exe` (sans les anciennes versions), plus Ultimate.
 fn maison(v: &mut Vec<Item>) {
     let Ok(rd) = std::fs::read_dir(racine_dev()) else { return };
     for e in rd.flatten() {
@@ -235,7 +245,7 @@ fn epic(v: &mut Vec<Item>) {
     }
 }
 
-/// Projets de dev : sous-dossiers de `C:\Dev` (sans les dossiers cachés).
+/// Projets de dev : sous-dossiers de `racine_dev` (sans les dossiers cachés).
 pub fn projets() -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(racine_dev()) else { return vec![] };
     let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
@@ -369,7 +379,7 @@ pub fn lire_explorateur(f: &Path) -> Option<Fichiers> {
     Some(out)
 }
 
-/// Repli sans Explorateur : dossiers perso et `C:\Dev`, 8 niveaux, 300 000 entrées au plus.
+/// Repli sans Explorateur : dossiers perso et projets, 8 niveaux, 300 000 entrées au plus.
 pub fn parcourir() -> Fichiers {
     let mut out = Fichiers::vide();
     let mut racines: Vec<PathBuf> = vec![];
@@ -424,7 +434,7 @@ mod tests {
     #[test]
     #[ignore]
     fn lister_items() {
-        for it in super::items() {
+        for it in super::items(true) {
             println!("{:?}\t{}\t{}\t{}", it.genre, it.nom, it.cible, it.img.unwrap_or_default());
         }
     }

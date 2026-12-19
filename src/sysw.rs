@@ -145,6 +145,20 @@ pub fn exe_of(pid: u32) -> Option<PathBuf> {
     exe_of_handle(h.0)
 }
 
+/// Identifiant d'une appli empaquetée (`famille!appli`) ; `None` pour un programme ordinaire.
+pub fn appli_store(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        return None;
+    }
+    let h = Handle(h);
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let r = unsafe { GetApplicationUserModelId(h.0, &mut len, buf.as_mut_ptr()) };
+    (r == 0).then(|| String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1).min(buf.len())]))
+}
+
 /// Comparaison de chemins insensible à la casse (Windows).
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()

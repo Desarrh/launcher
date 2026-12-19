@@ -344,7 +344,7 @@ pub fn item_res(it: &Item, apps: &Apps) -> Res {
     };
     let mut r = Res::new(ico(it.genre), it.nom.clone(), it.detail.clone(), action).cle(it.cible.clone());
     r.img = it.img.clone();
-    if !it.cible.contains("://") {
+    if !it.cible.contains("://") && !it.cible.starts_with("shell:") {
         r.alt = Some(Action::Reveler(it.cible.clone()));
     }
     r
@@ -381,6 +381,9 @@ fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i
                 out.push((s + bonus + 50, c));
             }
         }
+    }
+    if seulement.is_none() {
+        out.extend(crate::reglages_windows::chercher(q, |c| cx.appris.bonus(c)));
     }
     out
 }

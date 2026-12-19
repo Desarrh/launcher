@@ -78,8 +78,14 @@ fn hicon_vers_img(hi: HICON) -> Option<Img> {
     }
 }
 
-/// Cible d'un .lnk (pour éviter la flèche de raccourci), si elle existe sur disque.
-fn cible_lnk(chemin: &str) -> Option<String> {
+/// Programme d'un raccourci sans arguments (avec : ce n'est plus « l'appli », mais un usage précis).
+pub fn programme_du_raccourci(chemin: &str) -> Option<String> {
+    com();
+    cible_lnk(chemin).filter(|(p, args)| args.is_empty() && p.to_lowercase().ends_with(".exe")).map(|x| x.0)
+}
+
+/// Cible d'un .lnk (pour éviter la flèche de raccourci), si elle existe sur disque, et ses arguments.
+fn cible_lnk(chemin: &str) -> Option<(String, String)> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
@@ -94,15 +100,58 @@ fn cible_lnk(chemin: &str) -> Option<String> {
         lien.GetPath(&mut buf, &mut fd, 0).ok()?;
         let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
         let cible = String::from_utf16(&buf[..n]).ok()?;
-        (!cible.is_empty() && Path::new(&cible).exists()).then_some(cible)
+        let mut args = [0u16; 1024];
+        let _ = lien.GetArguments(&mut args);
+        let n = args.iter().position(|&c| c == 0).unwrap_or(0);
+        (!cible.is_empty() && Path::new(&cible).exists()).then(|| (cible, String::from_utf16_lossy(&args[..n]).trim().to_string()))
     }
+}
+
+/// Applis du Microsoft Store et autres applis empaquetées (UWP, MSIX) : nom et identifiant, lus dans
+/// le dossier virtuel des applis (la liste « Toutes » du menu Démarrer). Thread de fond seulement.
+pub fn applis_store() -> Vec<(String, String)> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    com();
+    let mut v = vec![];
+    // SAFETY: objets COM du thread courant ; chaque texte rendu par le shell est copié puis libéré.
+    unsafe {
+        let texte = |e: &IShellItem, quoi: SIGDN| {
+            let p = e.GetDisplayName(quoi).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            s
+        };
+        let Ok(dossier) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide(crate::sources::DOSSIER_APPLIS.trim_end_matches('\\')).as_ptr()), None::<&IBindCtx>) else { return v };
+        let Ok(liste) = dossier.BindToHandler::<_, IEnumShellItems>(None::<&IBindCtx>, &BHID_EnumItems) else { return v };
+        let mut un = [None];
+        while liste.Next(&mut un, None).is_ok() && let Some(e) = un[0].take() {
+            // « famille!appli » : empaquetée ; les autres sont déjà là par leur raccourci
+            if let Some(id) = texte(&e, SIGDN_PARENTRELATIVEPARSING).filter(|i| i.contains('!') && !i.contains(['\\', '/']))
+                && let Some(nom) = texte(&e, SIGDN_NORMALDISPLAY).filter(|n| !n.is_empty() && !n.starts_with("ms-resource:"))
+            {
+                v.push((nom, id));
+            }
+        }
+    }
+    v
+}
+
+/// Identifiant `famille!appli` inscrit sur une fenêtre (celles des applis UWP).
+pub fn appli_de_fenetre(h: isize) -> Option<String> {
+    use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    const ID: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+    com();
+    // SAFETY: lecture seule d'une propriété de la fenêtre ; une fenêtre disparue rend une erreur.
+    let id = unsafe { SHGetPropertyStoreForWindow::<IPropertyStore>(HWND(h as *mut c_void)).ok()?.GetValue(&ID).ok()?.to_string() };
+    id.contains('!').then_some(id)
 }
 
 /// Icône Windows d'un chemin (exe, .lnk — icône de la cible —, dossier, fichier), à `taille` px, avec alpha.
 /// Appelé depuis un thread de fond. None si échec.
 pub fn icone(chemin: &str, taille: u32) -> Option<Img> {
     com();
-    let cible = if chemin.to_lowercase().ends_with(".lnk") { cible_lnk(chemin) } else { None };
+    let cible = if chemin.to_lowercase().ends_with(".lnk") { cible_lnk(chemin).map(|x| x.0) } else { None };
     let chemin = cible.as_deref().unwrap_or(chemin);
     via_factory(chemin, taille).or_else(|| via_shgetfileinfo(chemin))
 }
@@ -229,6 +278,18 @@ mod tests {
         assert!(icone_type("", true, 32).is_some());
         assert!(icone_type(".pdf", false, 48).is_some());
         assert!(icone_propre("a.EXE") && !icone_propre("a.txt"));
+    }
+
+    #[test]
+    fn applis_store_avec_leurs_icones() {
+        let t = std::time::Instant::now();
+        let v = applis_store();
+        eprintln!("{} applis empaquetées en {:.0} ms", v.len(), t.elapsed().as_secs_f64() * 1000.0);
+        assert!(v.iter().all(|(n, i)| !n.is_empty() && i.contains('!')));
+        if let Some((_, id)) = v.first() {
+            let i = icone(&format!("{}{id}", crate::sources::DOSSIER_APPLIS), 32).expect("icône d'une appli du Store");
+            assert!(i.rgba.chunks_exact(4).any(|p| p[3] > 0));
+        }
     }
 
     #[test]

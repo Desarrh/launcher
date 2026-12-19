@@ -283,6 +283,40 @@ fn accueil_direct() {
     afficher(true);
 }
 
+/// Dossiers où les boutiques installent leurs jeux.
+const DOSSIERS_JEUX: [&str; 8] = ["\\steamapps\\common\\", "\\epic games\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\xboxgames\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\"];
+
+fn exe_de_jeu(exe: &str) -> bool {
+    let e = exe.to_lowercase();
+    DOSSIERS_JEUX.iter().any(|d| e.contains(d))
+}
+
+/// Un jeu occupe tout l'écran : plein écran exclusif, ou fenêtre sans bord de la taille de l'écran
+/// venant d'une boutique de jeux. Une vidéo ou un navigateur en plein écran n'en est pas un.
+fn jeu_plein_ecran() -> bool {
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    unsafe {
+        let mut etat = 0;
+        if SHQueryUserNotificationState(&mut etat) == 0 && etat == QUNS_RUNNING_D3D_FULL_SCREEN {
+            return true;
+        }
+        let h = GetForegroundWindow();
+        let mut r: RECT = std::mem::zeroed();
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if h.is_null() || GetWindowRect(h, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        if r.left > m.left || r.top > m.top || r.right < m.right || r.bottom < m.bottom {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        crate::sysw::exe_of(pid).is_some_and(|e| exe_de_jeu(&e.to_string_lossy()))
+    }
+}
+
 /// Lit la sélection de l'app au premier plan (UI Automation) en laissant au plus 35 ms
 /// avant d'ouvrir la barre : après, la barre a le focus et la sélection n'est plus lisible.
 fn afficher(accueil: bool) {
@@ -318,6 +352,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         match msg {
+            WM_HOTKEY if jeu_plein_ecran() => 0, // l'icône de notification ouvre toujours la barre
             WM_HOTKEY if wp as i32 == ID_HOTKEY => {
                 afficher(false);
                 0
@@ -448,6 +483,12 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jeux_reconnus_a_leur_dossier() {
+        assert!(exe_de_jeu(r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe") && exe_de_jeu(r"C:\Program Files\Epic Games\X\x.exe"));
+        assert!(!exe_de_jeu(r"C:\Program Files\Google\Chrome\Application\chrome.exe") && !exe_de_jeu(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
+    }
 
     #[test]
     fn infobulle_suit_les_raccourcis() {

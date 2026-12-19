@@ -103,6 +103,12 @@ pub trait Systeme {
     fn placer(&self, h: isize, r: Rect, etat: EtatFen) -> Result<(), String>;
     /// Demande poliment (`WM_CLOSE`) : l'appli peut proposer d'enregistrer.
     fn fermer(&self, h: isize) -> Result<(), String>;
+    /// Amène une fenêtre devant les autres (restaurée si elle est réduite).
+    fn montrer(&self, h: isize) -> Result<(), String>;
+    /// Identifiant de l'appli du Store (`famille!appli`) à qui est une fenêtre.
+    fn appli_store(&self, _f: &Fenetre) -> Option<String> {
+        None
+    }
     /// Une appli de la suite (Lookout, Control, Ultimate) : code de sortie et sortie.
     fn cli(&self, exe: &str, args: &[&str]) -> Result<(i32, String), String>;
     fn ecoute(&self, port: u16) -> bool;
@@ -537,6 +543,9 @@ impl Systeme for Muet {
     fn fermer(&self, _: isize) -> Result<(), String> {
         Ok(())
     }
+    fn montrer(&self, _: isize) -> Result<(), String> {
+        Ok(())
+    }
     fn cli(&self, _: &str, _: &[&str]) -> Result<(i32, String), String> {
         Ok((0, String::new()))
     }
@@ -807,6 +816,10 @@ pub mod tests {
         }
         fn fermer(&self, h: isize) -> Result<(), String> {
             self.journal.borrow_mut().push(format!("fermer {h}"));
+            Ok(())
+        }
+        fn montrer(&self, h: isize) -> Result<(), String> {
+            self.journal.borrow_mut().push(format!("montrer {h}"));
             Ok(())
         }
         fn cli(&self, exe: &str, args: &[&str]) -> Result<(i32, String), String> {

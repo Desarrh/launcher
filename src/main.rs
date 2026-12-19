@@ -2,7 +2,9 @@
 
 mod app;
 mod audio;
+mod bascule;
 mod calc;
+mod demenagement;
 mod espace;
 mod fenetres;
 mod capture;
@@ -10,6 +12,7 @@ mod fond;
 mod icones;
 mod integr;
 mod moteur;
+mod reglages_windows;
 #[cfg(feature = "capture")]
 mod script;
 mod sources;

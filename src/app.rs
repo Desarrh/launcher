@@ -134,6 +134,9 @@ const PREFIXES: &[(&str, &str, socle::icons::Icon)] = &[
     ("gh", "GitHub", socle::icons::Icon::Git),
 ];
 
+/// Ctrl+1…9 : lancer la n-ième ligne.
+const CHIFFRES: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+
 /// Ligne affichée : en-tête de section ou résultat.
 enum Ligne {
     Section(String),
@@ -243,7 +246,9 @@ impl Settings {
     /// Mode test : les réglages de test s'ils existent (captures), sinon les vrais, en lecture.
     pub fn load() -> Self {
         let test = socle::settings::path(ecriture());
-        socle::settings::load(if test.exists() { ecriture() } else { app() })
+        let mut s: Settings = socle::settings::load(if test.exists() { ecriture() } else { app() });
+        crate::demenagement::suivre(&mut s, &sources::racine_dev());
+        s
     }
 }
 
@@ -256,11 +261,13 @@ pub struct Donnees {
     pub taux: crate::calc::Rates,
 }
 
-pub fn charger(reseau: bool) -> Donnees {
+/// `complet` : avec ce qui est trop lent pour le démarrage (taux de change, applis du Microsoft
+/// Store) ; toujours demandé ensuite sur un thread.
+pub fn charger(complet: bool) -> Donnees {
     if let Some(d) = donnees_test() {
         return d;
     }
-    let items = sources::items();
+    let items = sources::items(complet);
     let mut index = socle::fuzzy::Index::new();
     for it in &items {
         index.push(&it.nom, 0);
@@ -270,7 +277,7 @@ pub fn charger(reseau: bool) -> Donnees {
     if std::env::var_os("LANCEUR_MESURE").is_some() {
         eprintln!("détection des applis : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
     }
-    Donnees { items, index, projets: sources::projets(), apps, taux: integr::taux(reseau) }
+    Donnees { items, index, projets: sources::projets(), apps, taux: integr::taux(complet) }
 }
 
 /// Mode test : `LANCEUR_DONNEES=<fichier.json>` (`items`, `projets`) remplace les apps, jeux,
@@ -409,6 +416,8 @@ pub struct App {
     assistant: Option<crate::espace::Assistant>,
     /// Vrai quand l'utilisateur vient de confirmer la ligne choisie (commande de serveur vue en clair).
     confirme_vu: bool,
+    /// Ctrl+Entrée : lancer même si l'appli a déjà une fenêtre.
+    nouvelle_instance: bool,
     /// Dernier fichier converti : la barre vide propose de l'ouvrir dans Files.
     converti: Option<std::path::PathBuf>,
     /// La barre doit se cacher (lu par la boucle principale).
@@ -532,6 +541,7 @@ impl App {
             snippets_clip_le: None,
             assistant: None,
             confirme_vu: false,
+            nouvelle_instance: false,
             converti: None,
             cacher: false,
             quitter: false,
@@ -569,7 +579,7 @@ impl App {
             voile: 0,
         };
         app.charger_fichiers();
-        app.recharger(); // taux de change du jour, en fond
+        app.recharger(); // applis du Store et taux de change du jour, en fond
         // Captures : `LANCEUR_MAJ=cours|echec` montre le bandeau de mise à jour sans rien télécharger.
         if socle::testmode::enabled() && let Ok(m) = std::env::var("LANCEUR_MAJ") {
             use socle::update::{Erreur, Etape, Etat, Release};
@@ -1350,7 +1360,14 @@ impl App {
             self.fond_occupe(move || Evt::Converti(integr::executer(&action)));
             return;
         }
-        self.fond_occupe(move || Evt::Fait(integr::executer(&action)));
+        // Appli déjà ouverte : montrer sa fenêtre plutôt que la lancer encore.
+        let basculer = !self.nouvelle_instance;
+        self.fond_occupe(move || {
+            if basculer && crate::bascule::montrer(&action, &*Self::systeme_espaces()) {
+                return Evt::Fait(Ok(None));
+            }
+            Evt::Fait(integr::executer(&action))
+        });
     }
 
     /// Sans interface (`--action`) : exécute le premier résultat, en attendant le travail lent.
@@ -1391,12 +1408,14 @@ impl App {
         // Accueil sans recherche (ou réglages ouverts) : rien de caché n'est lancé au clavier.
         let n = if self.accueil && (self.apparence || self.vide()) { 0 } else { self.res.len() };
         let retour_vide = self.q.is_empty() && self.prefixe.is_some();
-        let (bas, haut, maj_entree, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
+        let (bas, haut, maj_entree, ctrl_entree, numero, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
             let maj_entree = i.consume_key(Modifiers::SHIFT, Key::Enter);
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
                 maj_entree,
+                i.consume_key(Modifiers::COMMAND, Key::Enter),
+                CHIFFRES.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)),
                 // Après Maj+Entrée : egui ignore un Maj en trop, `NONE` l'avalerait.
                 i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
@@ -1449,6 +1468,16 @@ impl App {
         }
         if maj_entree && n > 0 {
             self.choisir(self.i, true);
+        }
+        if ctrl_entree && n > 0 {
+            self.nouvelle_instance = true;
+            self.choisir(self.i, false);
+            self.nouvelle_instance = false;
+        }
+        // Ctrl+1…9 : la n-ième ligne, comme Entrée dessus
+        if let Some(k) = numero.filter(|k| *k < n) {
+            self.i = k;
+            self.choisir(k, false);
         }
     }
 
@@ -2345,11 +2374,12 @@ impl App {
 }
 
 /// Chaque mot de `q` commence un mot de `texte` (« fond uni », « appar »).
-fn mots_commencent(texte: &str, q: &str) -> bool {
+pub(crate) fn mots_commencent(texte: &str, q: &str) -> bool {
     let t = socle::fuzzy::fold(texte);
     let mots: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).collect();
     let q = socle::fuzzy::fold(q);
-    q.split_whitespace().all(|w| mots.iter().any(|m| m.starts_with(w)))
+    let voulus: Vec<&str> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    !voulus.is_empty() && voulus.iter().all(|w| mots.iter().any(|m| m.starts_with(w)))
 }
 
 /// Nom d'un préfixe sous la barre : en minuscules comme sur la maquette (sauf les noms d'apps).

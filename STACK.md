@@ -7,7 +7,13 @@ Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A
 **0.11.0** : socle 0.6.1 (bandeau de mise à jour `socle::ui::maj` + `Installation`, fermeture même barre cachée ; `set_fenetre` non appelé : le fond « Windows » de la barre reste la capture de l'écran, comme avant) ; snippets de Clip (`Clip --snippets --json` à l'ouverture, `--snippet <nom> --champ K=V` ; marqueur `MemoireCli`/`ClipCli` avec `snippets snippet`).
 
 **0.12.0 : espaces de travail** (`espace.rs` : modèle, reconnaissance des fenêtres, ouvrir/pause/fermer/jeu/retour, assistant ; `fenetres.rs` : Win32 ; tout passe par le trait `Systeme`, simulé dans les tests, `Muet` en mode test). Fenêtre reconnue par programme + clé du titre (nom du projet) ou titre exact ; sans clé ni titre elle n'est jamais fermée. Pause par `Lookout --pause-projet/--reveil-projet` (marqueur `pause-projet reveil-projet`). Positions enregistrées en fractions de l'écran (écran par son nom, repli écran principal).
-**0.12.5 : socle 0.7.4** (recherche de mise à jour sans l'API GitHub ; `SHA256SUMS` joint à chaque release : `C:\Dev\outils\sommes.ps1 exe copie zip`).
+**0.13.0** :
+- `demenagement.rs` : au chargement des réglages, une clé apprise (chemin d'exe introuvable) suit la même appli au même nom d'exe à son nouvel emplacement (`appris`, `derniere`, `epingles`, `espaces`) ; rien d'autre n'est touché.
+- `bascule.rs` : Entrée sur une appli déjà ouverte montre sa fenêtre (la dernière utilisée) ; Ctrl+Entrée lance une nouvelle instance (Maj+Entrée reste « dossier »). Seulement pour un programme sans arguments ; un raccourci qui en a est lancé comme avant. `--action` lance toujours.
+- Applis du Store (`icones::applis_store`, dossier virtuel `shell:AppsFolder`, identifiants avec « ! ») : lues seulement par le rechargement en fond (`charger(true)`), donc absentes d'un `--action` sans instance ouverte.
+- `reglages_windows.rs` : table fixe `ms-settings:`, français et anglais, 4 pages au plus, dès 3 lettres.
+- Ctrl+1…9 ; raccourcis globaux muets pendant un jeu en plein écran (`fond::jeu_plein_ecran` : plein écran exclusif, ou fenêtre de la taille de l'écran venant d'un dossier de boutique de jeux).
+**0.12.5 : socle 0.7.4** (recherche de mise à jour sans l'API GitHub ; `SHA256SUMS` joint à chaque release : `..\outils\sommes.ps1 exe copie zip`).
 **0.12.4 : socle 0.7.3** (essais sans trace chez l'utilisateur ; accent d'un thème reçu dès la première image).
 **0.12.3 : socle 0.7.2** (thème partagé ou importé adopté : accent, police, coins, image ; l'accueil prend `hab.palette()` ; heure et date sur du verre quand le texte ne se lit pas sur l'image).
 **0.12.2 : socle 0.7.1** (la fin d'une installation réveille la boucle même barre cachée). **0.12.1 : socle 0.7.0** (mises à jour au même endroit : pastille dans la barre et l'accueil, bloc en tête des réglages, bandeau, entrée « Mettre à jour (vX) » en résultat et dans le menu de l'icône ; recherche aussi barre cachée, une fois par heure ; Copper `ecouter` + `Occupe` pendant une action ; verre : le curseur décide, plus de renfort sombre).
@@ -17,7 +23,7 @@ Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A
 - **Cibles** : ouverture < 50 ms, recherche < 5 ms, CPU ≈ 0 au repos.
 - **Vie** : tourne en fond, icône dans la zone de notification (clic : ouvrir ; clic droit : démarrer avec Windows, quitter), démarre avec Windows (entrée `HKCU\…\Run\Lanceur` = `"<exe>" --fond`, écrite par l'exe lui-même au lancement). Un lancement simple reste en fond ; un 2e lancement ouvre la barre.
 - **Accueil plein écran** (0.4.0) : **Alt+Espace une 2e fois** quand la barre est ouverte (ou le bouton « Accueil » du pied, ou la commande « Accueil du Lanceur ») ; Échap revient à la barre, Alt+Espace une 3e fois ferme. Tab reste « compléter ».
-- **Hors périmètre v1** : apps du Store (UWP) non listées (seulement les `.lnk` du menu Démarrer) ; palette Ctrl+K et F1 (la barre en tient lieu : les commandes d'apparence du socle y apparaissent quand on tape « fond », « apparence », « animations »).
+- **Hors périmètre v1** : palette Ctrl+K et F1 (la barre en tient lieu : les commandes d'apparence du socle y apparaissent quand on tape « fond », « apparence », « animations »).
 
 ## 2. Stack
 | Domaine | Choix |
@@ -63,7 +69,7 @@ Identité `socle::theme::identite::LANCEUR` : accent rose (`#FF6B9A` sombre, `#B
 ## 5. Conventions
 - Réglages `%APPDATA%\Lanceur\settings.json` : `epingles` (résultats épinglés, dans l'ordre), `raccourci_accueil` (`Alt+Maj+Espace`, vide = aucun), `demarrage`, `appris` (usage par clé, dernier choix par requête), `snippets` (`;nom` → texte copié), `derniere` (pour `!`), `langue` (vide = Windows), `apparence` (socle : thème, fond, vues, accent, animations ; accent « De l'appli » et thème sombre par défaut). Glisser une image (ou un dossier) sur la barre ou l'accueil : nouveau fond. `snippets` et `langue` sont relus à chaque ouverture : on peut les éditer à la main.
 - Texte visible : toujours `tr!` (le test `anglais_complet` refuse un texte sans anglais). La clé d'apprentissage des commandes reste le nom français. Cache `%LOCALAPPDATA%\Lanceur\taux-bce.xml`.
-- Clavier : ↑↓, Entrée, Maj+Entrée (dossier), Tab (compléter), Échap (vider puis fermer). Une action risquée (veille, tuer, mode jeu, couper un serveur) demande Entrée deux fois.
+- Clavier : ↑↓, Entrée, Maj+Entrée (dossier), Ctrl+Entrée (nouvelle instance), Ctrl+1…9, Tab (compléter), Échap (vider puis fermer). Une action risquée (veille, tuer, mode jeu, couper un serveur) demande Entrée deux fois.
 - Processus externes sans console (`CREATE_NO_WINDOW`) et avec délai ; tuer un processus : chemin de l'exe revérifié sur la poignée.
 - Mode test (§0) : ni raccourci global, ni icône, ni clé Run, ni instance unique (jamais de message à la vraie instance) ; fenêtre créée inactive, opacité 0 avant d'apparaître. Réglages écrits dans `%APPDATA%\LanceurTest` (lus de là s'ils existent, sinon les vrais en lecture), fonds et grandes jaquettes dans `%LOCALAPPDATA%\LanceurTest`. Variables : `LANCEUR_FOND=<image>` (tient lieu d'écran derrière la fenêtre : jamais le vrai bureau dans une capture de test), `LANCEUR_ECRAN=1600x1000` et `LANCEUR_ECHELLE=1.25` (cadrage des maquettes), `LANCEUR_DONNEES=<json>` (apps, jeux, projets de test ; aucun fichier de la machine), `LANCEUR_ACCUEIL=1|apparence`, `LANCEUR_BILAN=ecran=192;jeu=52;commits=23` (ou une ligne de résumé ; en mode test Bilan n'est jamais interrogé). Captures avec un historique de test : `%APPDATA%\LanceurTest\settings.json` (apprentissage inventé sur les données de test). Sans `LANCEUR_CAPTURE`, plus aucune image redemandée (CPU au repos mesurable).
 
@@ -134,4 +140,4 @@ Intégrations (règle 4, masquées si absentes) :
 - `cargo test` : 41 tests (moteur, calcul, sources, marqueurs, Win32 en lecture seule).
 
 ## 9. Pistes (à valider)
-- Apps du Store (shell:AppsFolder), Ctrl+chiffre pour choisir la n-ième ligne, aperçu de fichier par le Lecteur, historique de calculs.
+- Aperçu de fichier par le Lecteur, historique de calculs.
