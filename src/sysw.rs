@@ -257,6 +257,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     // explorer exige les guillemets littéraux, d'où raw_arg.
     Command::new("explorer.exe")
         .raw_arg(format!("/select,\"{}\"", path.display()))
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
         .map_err(|e| tr!("« {chemin} » : {e}", chemin = path.display(), e = e))
@@ -459,6 +460,19 @@ mod tests {
         let r = run_capture(&cache(), &["-n", "10", "127.0.0.1"], Duration::from_millis(300));
         assert!(r.is_err());
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Un programme lancé sans `CREATE_NO_WINDOW` peut ouvrir une console et faire sortir d'un jeu en plein écran.
+    #[test]
+    fn aucun_lancement_sans_le_drapeau_sans_fenetre() {
+        let cherche = concat!("Command", "::new(");
+        for f in std::fs::read_dir("src").unwrap().flatten() {
+            let t = std::fs::read_to_string(f.path()).unwrap();
+            for (i, _) in t.match_indices(cherche) {
+                let suite: String = t[i..].lines().take(8).collect();
+                assert!(suite.contains("creation_flags("), "{} ligne {}", f.path().display(), t[..i].lines().count());
+            }
+        }
     }
 
     #[test]

@@ -2930,7 +2930,13 @@ mod essai_maj {
         std::fs::create_dir_all(&dossier).unwrap();
         let copie = dossier.join("Launcher.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &copie).unwrap();
-        let st = std::process::Command::new(&copie).args(["--exact", "app::essai_maj::essai_maj_interne", "--ignored", "--nocapture"]).env("LANCEUR_ESSAI_MAJ", "1").status().unwrap();
+        use std::os::windows::process::CommandExt;
+        let st = std::process::Command::new(&copie)
+            .args(["--exact", "app::essai_maj::essai_maj_interne", "--ignored", "--nocapture"])
+            .env("LANCEUR_ESSAI_MAJ", "1")
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status()
+            .unwrap();
         assert!(st.success());
         println!("exe remplacé : {}", copie.display());
     }
