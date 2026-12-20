@@ -144,7 +144,7 @@ impl App {
     fn lancer(&mut self, r: Res) {
         if r.confirmer && self.confirm_clic != r.cle {
             self.confirm_clic = r.cle.clone();
-            self.msg = Some((tr!("Clique encore pour confirmer : {t}", t = r.titre), false));
+            self.msg = Some((tr!("{t} ?", t = r.titre), false));
             return;
         }
         self.confirm_clic = None;

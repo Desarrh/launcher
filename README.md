@@ -8,7 +8,7 @@ Keyboard launcher bar for Windows (formerly Lanceur): press **Alt+Space**, type 
 Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon, starts with Windows), ~0 % CPU at rest.
 
 What it finds and does:
-- **Apps** (Start menu, Microsoft Store apps, and the other Copper apps wherever their folder is), **games** (Steam, Epic, GOG via the Ultimate launcher's library, or Steam/Epic directly), **files and folders** (the Explorateur index if present, otherwise its own light index). Enter opens, Shift+Enter opens the containing folder. An app that is already open is brought to the front; **Ctrl+Enter** starts another instance. **Ctrl+1…9** opens the n-th line.
+- **Apps** (Start menu, Microsoft Store apps, and the other Copper apps wherever their folder is), **games** (Steam, Epic, GOG via the Ultimate launcher's library, or Steam/Epic directly), **files and folders** (the Explorateur index if present, otherwise its own light index). Enter opens, Shift+Enter opens the containing folder. An app that is already open is brought to the front; **Ctrl+Enter** starts another instance. **Ctrl+1…9** opens the n-th line. **Up** on the empty bar brings back previous searches.
 - Learned ranking (frequency + recency, and your last pick for the exact same query).
 - **Calculator and conversions**: `2,5*4`, `200 + 10%`, `10 km en mi`, `100 usd en eur` (ECB rates cached daily), `#2E5E9E` (color preview).
 - **Windows settings pages**: `bluetooth`, `display`, `windows update`, `default apps`… (English and French words both work).

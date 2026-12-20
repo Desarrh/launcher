@@ -47,7 +47,7 @@ impl Mot {
             return Some(tr!("à compléter"));
         }
         if m.contains(char::is_whitespace) || m.starts_with([';', ':', '!', '?']) {
-            return Some(tr!("un seul mot, sans signe au début"));
+            return Some(tr!("mot invalide"));
         }
         if PRIS.contains(&m.as_str()) || avant.iter().any(|a| a.mot.trim().to_lowercase() == m && !a.cible.trim().is_empty()) {
             return Some(tr!("mot déjà pris"));
@@ -86,10 +86,10 @@ pub fn trouver<'a>(mots: &'a [Mot], tete: &str) -> Option<&'a Mot> {
 /// Résultat de `mot texte` (ou du mot seul, s'il n'attend rien).
 pub fn resultat(m: &Mot, reste: &str, a_espace: bool) -> Option<Res> {
     let ico = if m.adresse() { Ico::Web } else { Ico::Terminal };
-    let sous = if m.adresse() && m.demande() { tr!("Recherche web") } else { m.cible.as_str() };
+    let sous = if m.adresse() && m.demande() { "" } else { m.cible.as_str() };
     let mut r = match (m.demande(), reste.is_empty()) {
         (true, _) if !a_espace => return None,
-        (true, true) => Res::new(ico, tr!("{nom} : tape ta recherche", nom = m.nom()), "", Action::Rien),
+        (true, true) => Res::new(ico, m.nom(), "", Action::Rien),
         (true, false) => Res::new(ico, tr!("{nom} : {q}", nom = m.nom(), q = reste), sous, m.action(reste)),
         (false, true) => Res::new(ico, m.nom(), sous, m.action("")).cle(format!("mot:{}", m.mot)),
         (false, false) => return None,

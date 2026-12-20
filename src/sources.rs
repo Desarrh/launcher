@@ -1,7 +1,6 @@
 //! Ce qu'on peut lancer : apps du menu Démarrer, apps maison (`<racine>\*\dist`), jeux, projets,
 //! fichiers et dossiers. Tout est lu sur un thread de fond ; rien ici ne touche à l'interface.
 use serde::{Deserialize, Serialize};
-use socle::tr;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +50,7 @@ pub fn items(store: bool) -> Vec<Item> {
     if store {
         v.extend(crate::icones::applis_store().into_iter().map(|(nom, id)| {
             let cible = format!("{DOSSIER_APPLIS}{id}");
-            Item { genre: Genre::App, nom, img: Some(format!("p:{cible}")), cible, detail: "App".into(), id: None }
+            Item { genre: Genre::App, nom, img: Some(format!("p:{cible}")), cible, detail: String::new(), id: None }
         }));
     }
     let mut vus = std::collections::HashSet::new();
@@ -80,7 +79,7 @@ fn menu_demarrer(d: &Path, depth: u32, v: &mut Vec<Item>) {
             continue;
         }
         let dossier = p.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let detail = if dossier == "Programs" { "App".into() } else { format!("App · {dossier}") };
+        let detail = if dossier == "Programs" { String::new() } else { dossier };
         let cible = p.to_string_lossy().into_owned();
         v.push(Item { genre: Genre::App, nom, img: Some(format!("p:{cible}")), cible, detail, id: None });
     }
@@ -117,13 +116,13 @@ fn maison(v: &mut Vec<Item>) {
                 continue;
             }
             let cible = p.to_string_lossy().into_owned();
-            v.push(Item { genre: Genre::Maison, nom, img: Some(format!("p:{cible}")), cible, detail: tr!("App maison").into(), id: None });
+            v.push(Item { genre: Genre::Maison, nom, img: Some(format!("p:{cible}")), cible, detail: "".into(), id: None });
         }
     }
     let ult = racine_dev().join("Launcher\\src-tauri\\target\\release\\Ultimate.exe");
     if ult.is_file() {
         let cible = ult.to_string_lossy().into_owned();
-        v.push(Item { genre: Genre::Maison, nom: "Ultimate".into(), img: Some(format!("p:{cible}")), cible, detail: tr!("App maison · jeux").into(), id: None });
+        v.push(Item { genre: Genre::Maison, nom: "Ultimate".into(), img: Some(format!("p:{cible}")), cible, detail: "".into(), id: None });
     }
 }
 
@@ -163,7 +162,7 @@ fn jeux(v: &mut Vec<Item>) {
             for j in js.into_iter().filter(|j| j.installed && !j.launch.is_empty() && !j.name.is_empty()) {
                 let img = img_jeu(&j.id, j.steam_appid, &j.cover);
                 let id = Some(j.id.clone()).filter(|i| !i.is_empty());
-                v.push(Item { genre: Genre::Jeu, nom: j.name, cible: j.launch, detail: tr!("Jeu · {source}", source = source(&j.source)), img, id });
+                v.push(Item { genre: Genre::Jeu, nom: j.name, cible: j.launch, detail: source(&j.source).to_string(), img, id });
             }
             return;
         }
@@ -211,7 +210,7 @@ fn steam(v: &mut Vec<Item>) {
                 continue;
             }
             let img = img_jeu(&format!("steam-{id}"), id.parse().ok(), "");
-            v.push(Item { genre: Genre::Jeu, nom, cible: format!("steam://rungameid/{id}"), detail: tr!("Jeu · {source}", source = "Steam"), img, id: None });
+            v.push(Item { genre: Genre::Jeu, nom, cible: format!("steam://rungameid/{id}"), detail: "Steam".into(), img, id: None });
         }
     }
 }
@@ -241,7 +240,7 @@ fn epic(v: &mut Vec<Item>) {
             continue;
         }
         let cible = format!("com.epicgames.launcher://apps/{}%3A{}%3A{}?action=launch&silent=true", s("CatalogNamespace"), s("CatalogItemId"), s("AppName"));
-        v.push(Item { genre: Genre::Jeu, nom: s("DisplayName"), cible, detail: tr!("Jeu · {source}", source = "Epic"), img: None, id: None });
+        v.push(Item { genre: Genre::Jeu, nom: s("DisplayName"), cible, detail: "Epic".into(), img: None, id: None });
     }
 }
 

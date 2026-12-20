@@ -1,6 +1,5 @@
 //! Pages des Réglages de Windows (`ms-settings:`) : table fixe, cherchée en français et en anglais.
 use crate::moteur::{Action, Ico, Res};
-use socle::tr;
 
 /// Adresse après `ms-settings:`, titre français, titre anglais, autres mots (deux langues).
 const PAGES: &[(&str, &str, &str, &str)] = &[
@@ -114,7 +113,7 @@ pub fn chercher(q: &str, bonus: impl Fn(&str) -> i32) -> Vec<(i32, Res)> {
             let cible = format!("ms-settings:{page}");
             let s = score(fr, en, mots, q)? + bonus(&cible);
             let action = Action::Ouvrir { cible: cible.clone(), args: None, dossier: None };
-            Some((s, Res::new(Ico::Commande, if en_anglais { *en } else { *fr }, tr!("Réglages de Windows"), action).cle(cible)))
+            Some((s, Res::new(Ico::Commande, if en_anglais { *en } else { *fr }, "Windows", action).cle(cible)))
         })
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));

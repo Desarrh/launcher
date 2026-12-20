@@ -467,7 +467,7 @@ pub fn jeu(e: Option<&Espace>, sys: &dyn Systeme, o: &Outils, faites: &mut Vec<S
         }
     }
     if b.etapes.is_empty() {
-        b.ko(tr!("jeu"), tr!("rien à faire : Lookout, Control et Ultimate absents"));
+        b.ko(tr!("jeu"), tr!("rien à faire"));
     }
     b
 }
@@ -593,7 +593,7 @@ pub fn executer(cmd: &crate::moteur::CmdEspace, e: Option<Espace>, o: &Outils, m
             let b = jeu(e.as_ref(), sys, o, &mut faites);
             let mut r = fin(&tr!("Jeu"), b);
             if r.erreur {
-                r.message += &format!(" · {}", tr!("« espace travail » pour revenir"));
+                r.message += &format!(" · {}", tr!("retour : « espace travail »"));
             }
             Resultat { faites: Some(faites), ..r }
         }
@@ -669,9 +669,9 @@ impl Assistant {
     /// Phrase d'invite du champ pour l'étape.
     pub fn invite(&self) -> String {
         match self.etape {
-            EtapeAssistant::Fenetres => tr!("Coche les fenêtres (Entrée)").into(),
-            EtapeAssistant::Adresses => tr!("Adresses web, séparées par un espace").into(),
-            EtapeAssistant::Serveur => tr!("Serveur de dev : commande :port").into(),
+            EtapeAssistant::Fenetres => tr!("Fenêtres").into(),
+            EtapeAssistant::Adresses => tr!("Adresses web").into(),
+            EtapeAssistant::Serveur => tr!("Commande :port").into(),
             EtapeAssistant::Nom => tr!("Nom de l'espace").into(),
         }
     }
@@ -681,16 +681,16 @@ impl Assistant {
         match self.etape {
             EtapeAssistant::Fenetres => {
                 let mut v: Vec<_> = self.fenetres.iter().map(|(w, c)| (w.titre.chars().take(70).collect::<String>(), nom_exe(&w.exe).trim_end_matches(".exe").to_string(), Some(*c))).collect();
-                v.push((tr!("Suivant").into(), tr!("{n} fenêtre(s) gardée(s)", n = self.fenetres.iter().filter(|x| x.1).count()), None));
+                v.push((tr!("Suivant").into(), tr!("{n} fenêtre(s)", n = self.fenetres.iter().filter(|x| x.1).count()), None));
                 v
             }
             EtapeAssistant::Adresses => {
                 let n = q.split_whitespace().filter(|u| url_valide(u)).count();
-                vec![(tr!("Suivant").into(), tr!("{n} adresse(s) · colle-les : les onglets du navigateur ne sont pas lisibles", n = n), None)]
+                vec![(tr!("Suivant").into(), tr!("{n} adresse(s)", n = n), None)]
             }
             EtapeAssistant::Serveur => {
                 let (ligne, port) = decouper_port(q);
-                let sous = if ligne.is_empty() { tr!("aucun serveur").to_string() } else { tr!("sera montré en clair avant la première exécution : {c}", c = ligne) };
+                let sous = if ligne.is_empty() { tr!("aucun serveur").to_string() } else { ligne.to_string() };
                 let _ = port;
                 vec![(tr!("Suivant").into(), sous, None)]
             }
@@ -720,7 +720,7 @@ impl Assistant {
             EtapeAssistant::Adresses => {
                 let tous: Vec<&str> = q.split_whitespace().collect();
                 if let Some(mauvaise) = tous.iter().find(|u| !url_valide(u)) {
-                    return Suite::Refus(tr!("Adresse refusée (http ou https seulement) : {u}", u = *mauvaise));
+                    return Suite::Refus(tr!("Adresse refusée : {u}", u = *mauvaise));
                 }
                 self.urls = tous.into_iter().map(String::from).collect();
                 self.etape = EtapeAssistant::Serveur;

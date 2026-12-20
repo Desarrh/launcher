@@ -204,6 +204,9 @@ pub struct Settings {
     /// Recherches web et commandes personnelles (voir `mots.rs`).
     #[serde(default = "crate::mots::defaut")]
     pub mots: Vec<crate::mots::Mot>,
+    /// Recherches lancées, la dernière d'abord (flèche haut sur la barre vide).
+    #[serde(default)]
+    pub historique: Vec<String>,
     #[serde(default)]
     pub derniere: Option<Res>,
     /// Mises à jour (socle) : vérification quotidienne et date de la dernière.
@@ -238,8 +241,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
-        snippets.insert(tr!("exemple").into(), tr!("Texte copié par ;exemple — modifie la liste dans « Paramètres de Launcher ».").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
+        snippets.insert(tr!("exemple").into(), tr!("Texte copié").into());
+        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
     }
 }
 
@@ -442,6 +445,8 @@ pub struct App {
     prefixe: Option<String>,
     /// Menu d'actions ouvert sur un résultat (Ctrl+K, →).
     menu: Option<Menu>,
+    /// Recherche rappelée par flèche haut : son rang, et son texte (modifié : le rappel est fini).
+    rappel: Option<(usize, String)>,
     /// Le curseur est à la fin de la saisie (→ ouvre alors le menu d'actions).
     au_bout: bool,
     /// Icônes Windows et jaquettes : clé `Res::img` → texture (None = en cours ou introuvable).
@@ -565,6 +570,7 @@ impl App {
             curseur_fin: false,
             prefixe: None,
             menu: None,
+            rappel: None,
             au_bout: false,
             icones: HashMap::new(),
             tx_ico,
@@ -690,6 +696,7 @@ impl App {
         self.relire_snippets_clip();
         self.converti = None;
         self.menu = None;
+        self.rappel = None;
         self.q.clear();
         self.prefixe = None;
         if socle::testmode::enabled() {
@@ -899,7 +906,7 @@ impl App {
         let t = self.texte();
         if self.assistant.is_none() && self.menu.is_none() && self.prefixe.is_none() && t.trim().chars().count() >= 3 {
             for c in self.hab.commandes().into_iter().filter(|c| c.enabled && mots_commencent(&format!("{} {}", c.group, c.label), t.trim())) {
-                res.push(Res::new(Ico::Commande, c.label, tr!("Launcher · apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
+                res.push(Res::new(Ico::Commande, c.label, tr!("Apparence"), Action::Sys(Sys::Apparence(c.id.clone()))).cle(format!("cmd:{}", c.id)));
             }
         }
         // Après une conversion : proposer d'ouvrir le résultat (Files, sinon l'Explorateur).
@@ -1218,7 +1225,7 @@ impl App {
         }
         if (r.confirmer || fermer) && self.confirm != Some(i) {
             self.confirm = Some(i);
-            self.msg = Some((if fermer && alt { tr!("Maj+Entrée encore pour fermer : {t}", t = r.titre) } else { tr!("Entrée encore pour confirmer : {t}", t = r.titre) }, false));
+            self.msg = Some((if fermer && alt { tr!("Fermer {t} ?", t = r.titre) } else { tr!("{t} ?", t = r.titre) }, false));
             return;
         }
         self.confirmer_vu(r.confirmer);
@@ -1241,6 +1248,21 @@ impl App {
 
     fn confirmer_vu(&mut self, vu: bool) {
         self.confirme_vu = vu;
+    }
+
+    /// Flèche haut sur la barre vide (puis encore) : la recherche d'avant. Faux : rien à rappeler.
+    fn rappeler(&mut self) -> bool {
+        let rang = match &self.rappel {
+            Some((k, t)) if *t == self.texte() => (k + 1).min(self.s.historique.len().saturating_sub(1)),
+            _ if self.vide() && self.assistant.is_none() && !self.apparence => 0,
+            _ => return false,
+        };
+        let Some(t) = self.s.historique.get(rang).cloned() else { return false };
+        (self.q, self.prefixe, self.curseur_fin) = (t, None, true);
+        self.normaliser();
+        self.rappel = Some((rang, self.texte()));
+        self.calculer();
+        true
     }
 
     /// Ouvre le menu d'actions du résultat choisi.
@@ -1271,7 +1293,7 @@ impl App {
                 let mut r = Res::new(Ico::App, f.titre, nom, Action::Fenetre { h: f.h, exe: f.exe.clone() });
                 r.alt = Some(Action::FermerFenetre { h: f.h, exe: f.exe.clone() });
                 r.img = Some(format!("p:{}", f.exe));
-                r.section = Some(tr!("Fenêtres ouvertes").into());
+                r.section = Some(tr!("Fenêtres").into());
                 r
             })
             .collect()
@@ -1281,7 +1303,7 @@ impl App {
     fn agir_fenetre(sys: &dyn crate::espace::Systeme, h: isize, exe: &str, fermer: bool) -> Result<Option<String>, String> {
         let la = || sys.fenetres().iter().any(|f| f.h == h && f.exe.eq_ignore_ascii_case(exe));
         if !la() {
-            return Err(tr!("Cette fenêtre n'est plus ouverte").into());
+            return Err(tr!("Fenêtre fermée").into());
         }
         if !fermer {
             return sys.montrer(h).map(|_| None);
@@ -1294,7 +1316,7 @@ impl App {
                 return Ok(Some(tr!("Fenêtre fermée").into()));
             }
         }
-        Ok(Some(tr!("Toujours ouverte : l'appli demande peut-être d'enregistrer").into()))
+        Ok(Some(tr!("Toujours ouverte").into()))
     }
 
     /// Systèmes des espaces : le vrai, ou en test un système muet (aucune vraie fenêtre ni aucun vrai processus).
@@ -1359,7 +1381,7 @@ impl App {
                             }
                         }
                         self.saver.touch();
-                        self.msg = Some((tr!("{n} espace(s) importé(s) : la commande du serveur sera à accepter", n = n), false));
+                        self.msg = Some((tr!("{n} espace(s) importé(s)", n = n), false));
                     }
                     Err(e) => self.msg = Some((e, true)),
                 }
@@ -1383,6 +1405,11 @@ impl App {
 
     /// Exécute l'action d'un résultat (de la liste ou d'une carte de l'accueil).
     fn executer(&mut self, r: Res, action: Action) {
+        if !matches!(action, Action::Rien | Action::Remplir(_) | Action::Espace(moteur::CmdEspace::Assistant(_))) {
+            let t = self.texte();
+            retenir_recherche(&mut self.s.historique, &t);
+            self.saver.touch();
+        }
         match &action {
             Action::Rien | Action::Epingler => return,
             Action::Fenetre { h, exe } => {
@@ -1411,7 +1438,7 @@ impl App {
                 self.fichiers_date = None;
                 self.fichiers = None;
                 self.charger_fichiers();
-                self.msg = Some((tr!("Index rechargé en arrière-plan").into(), false));
+                self.msg = Some((tr!("Rechargement…").into(), false));
                 return;
             }
             Action::Sys(Sys::Reglages) => {
@@ -1556,7 +1583,8 @@ impl App {
             self.i = (self.i + 1) % n;
             self.confirm = None;
         }
-        if haut && n > 0 {
+        if haut && self.i == 0 && !menu && self.rappeler() {
+        } else if haut && n > 0 {
             self.i = (self.i + n - 1) % n;
             self.confirm = None;
         }
@@ -2082,13 +2110,15 @@ impl App {
             let r = ui.painter().text(pos2(droite, cy), egui::Align2::RIGHT_CENTER, lib, FontId::proportional(13.0), p.muted);
             droite = r.left() - 12.0;
         }
-        let edit_rect = Rect::from_min_max(pos2(x0, cy - taille * 0.7), pos2(droite, cy + taille * 0.7));
+        // une ligne juste : le texte, l'invite et la fin grisée sont à la même hauteur
+        let demi = ui.painter().layout_no_wrap("A".into(), FontId::proportional(taille), p.text).size().y / 2.0;
+        let edit_rect = Rect::from_min_max(pos2(x0, cy - demi), pos2(droite, cy + demi));
         let avant = self.q.clone();
         let invite = self.assistant.as_ref().map(|a| a.invite());
         let aide = match self.prefixe.as_deref() {
             _ if invite.is_some() => invite.as_deref().unwrap_or_default(),
             _ if self.menu.is_some() => tr!("Action"),
-            Some("f") => tr!("Titre de la fenêtre"),
+            Some("f") => tr!("Titre"),
             Some("p") => tr!("Jeu"),
             Some("d") => tr!("Projet"),
             Some("k") => tr!("Serveur ou :port"),
@@ -2263,7 +2293,22 @@ impl App {
                             touches.push((if maj { format!("{} ↵", tr!("Maj")) } else { "↵".into() }, tr!("confirmer")));
                         } else {
                             let projet = r.cle.as_deref().is_some_and(|c| c.starts_with("dev:")) && !action;
-                            touches.push(("↵".into(), if projet { tr!("code") } else { tr!("ouvrir") }));
+                            let effet = match &r.action {
+                                _ if projet => tr!("code"),
+                                Action::Copier(_) | Action::Fichier { cmd: moteur::CmdFichier::CopierChemin, .. } => tr!("copier"),
+                                Action::Remplir(_) => tr!("compléter"),
+                                Action::Sortie { args, .. } => match args.first().map(String::as_str) {
+                                    Some("--copier" | "--snippet") => tr!("copier"),
+                                    Some("--cocher") => tr!("cocher"),
+                                    _ => tr!("lancer"),
+                                },
+                                Action::Espace(moteur::CmdEspace::Assistant(_)) => tr!("choisir"),
+                                Action::Sys(_) | Action::Lancer { .. } | Action::Tuer { .. } | Action::Espace(_) | Action::Epingler | Action::Fichier { cmd: moteur::CmdFichier::Nouvelle | moteur::CmdFichier::Admin, .. } => tr!("lancer"),
+                                _ => tr!("ouvrir"),
+                            };
+                            if !matches!(r.action, Action::Rien) {
+                                touches.push(("↵".into(), effet));
+                            }
                             if let Some(alt) = &r.alt {
                                 // Tâches et Pénombre : Maj+Entrée ouvre l'app, pas un dossier.
                                 let app = matches!(alt, Action::Ouvrir { cible, .. } if cible.to_lowercase().ends_with(".exe"));
@@ -2372,9 +2417,8 @@ impl App {
         match &self.msg {
             Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 20.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, place),
             None => {
-                let maj = format!("{} ↵", tr!("Maj"));
                 let mut x = pied.left() + 20.0;
-                for (k, l) in [("↵", tr!("ouvrir")), (maj.as_str(), tr!("dossier")), ("Ctrl K", tr!("actions")), ("Tab", tr!("compléter")), ("↑↓", tr!("choisir")), (tr!("Échap"), tr!("fermer"))] {
+                for (k, l) in [("Ctrl K", tr!("actions")), ("Tab", tr!("compléter"))].into_iter().filter(|_| self.menu.is_none() && !self.res.is_empty()) {
                     let gl = ui.painter().layout_no_wrap(l.to_string(), FontId::proportional(12.0), p.muted);
                     let kw = largeur_touche(ui.painter(), k);
                     if x + kw + 5.0 + gl.size().x > pied.left() + place {
@@ -2390,19 +2434,23 @@ impl App {
 
         // --- Préfixes rappelés sous la barre, sur le bureau (pastilles sombres) ---
         let mut puce_clic = None;
-        let mut x = barre.left() + 12.0;
+        let (mut x, mut y) = (barre.left() + 12.0, barre.bottom() + 14.0);
         for (t, nom) in self.puces() {
             let g = ui.painter().layout_no_wrap(format!("{t}  {nom}"), FontId::proportional(12.5), Color32::WHITE);
-            let rc = Rect::from_min_size(pos2(x, barre.bottom() + 16.0), vec2(g.size().x + 20.0, 28.0));
-            if rc.right() > barre.right() {
-                break;
+            let l = g.size().x + 20.0;
+            if x + l > barre.right() {
+                if y > barre.bottom() + 14.0 {
+                    break;
+                }
+                (x, y) = (barre.left() + 12.0, y + 33.0); // 2e rangée, dans la marge du bas
             }
+            let rc = Rect::from_min_size(pos2(x, y), vec2(l, 28.0));
             let rep = ui.interact(rc, ui.scope_id().with(("puce", &t)), Sense::click());
             let choisie = self.prefixe.as_ref() == Some(&t);
             let fond = if rep.hovered() || choisie { Color32::BLACK.gamma_multiply(0.55) } else { Color32::BLACK.gamma_multiply(0.35) };
             ui.painter().rect_filled(rc, 14.0, fond);
             ui.painter().rect_stroke(rc, 14.0, egui::Stroke::new(1.0, if choisie { p.accent } else { Color32::WHITE.gamma_multiply(0.16) }), egui::StrokeKind::Inside);
-            ui.painter().text(pos2(rc.left() + 10.0, rc.center().y), egui::Align2::LEFT_CENTER, &t, gras(12.5), p.accent);
+            ui.painter().text(pos2(rc.left() + 10.0, rc.center().y - 1.5), egui::Align2::LEFT_CENTER, &t, gras(12.5), p.accent);
             let gt = ui.painter().layout_no_wrap(t.clone(), gras(12.5), Color32::WHITE).size().x;
             ui.painter().text(pos2(rc.left() + (14.0 + gt).max(24.0), rc.center().y), egui::Align2::LEFT_CENTER, nom, FontId::proportional(12.5), Color32::WHITE.gamma_multiply(0.9));
             if rep.clicked() {
@@ -2478,9 +2526,7 @@ impl App {
     fn reglage_mots(&mut self, ui: &mut Ui) {
         use socle::ui::bouton::Bouton;
         let p = self.pal;
-        ui.label(egui::RichText::new(tr!("Recherches et commandes")).size(socle::theme::taille::TITRE).strong());
-        ui.add_space(2.0);
-        ui.label(egui::RichText::new(format!("{} {{query}}", tr!("Tape le mot, un espace, puis ton texte. Il remplace"))).size(12.0).color(p.muted));
+        ui.label(egui::RichText::new(tr!("Mots-clés")).size(socle::theme::taille::TITRE).strong()).on_hover_text(tr!("g chat → https://…?q=chat"));
         ui.add_space(6.0);
         let (mut change, mut retirer) = (false, None);
         let toutes = self.s.mots.clone();
@@ -2551,6 +2597,11 @@ impl App {
             self.ouvrir_menu();
             return;
         }
+        // `rappel:<n>` : n fois flèche haut sur la barre vide.
+        if let Some(n) = q.strip_prefix("rappel:") {
+            (0..n.parse().unwrap_or(0)).for_each(|_| _ = self.rappeler());
+            return;
+        }
         if let Some(r) = q.strip_prefix("fermer:") {
             (self.prefixe, self.q) = (Some("f".into()), r.to_string());
             self.asyncs.insert(Req::Fenetres, Self::fenetres_ouvertes());
@@ -2571,12 +2622,23 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
+        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), historique: vec![], derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
         self.fond(move || {
             let r = App::action_directe(&d, &mut s, &q);
             Evt::Action(r, s.appris, s.derniere)
         });
     }
+}
+
+/// Garde les 50 dernières recherches, sans doublon. Jamais `;snippet valeurs` : du texte personnel.
+fn retenir_recherche(h: &mut Vec<String>, t: &str) {
+    let t = t.trim();
+    if t.is_empty() || t.starts_with(';') || t.len() > 200 {
+        return;
+    }
+    h.retain(|x| x != t);
+    h.insert(0, t.to_string());
+    h.truncate(50);
 }
 
 /// Chaque mot de `q` commence un mot de `texte` (« fond uni », « appar »).
@@ -2768,6 +2830,17 @@ mod tests {
         assert_eq!(integr::lire_chiffres("ecran\t5\nconcentre\t3\n"), [Some(5), None, None]);
         assert_eq!(duree(312), "5 h 12");
         assert_eq!(duree(52), "52 min");
+    }
+
+    #[test]
+    fn recherches_retenues() {
+        let mut h = vec![];
+        for t in ["chrome", "g rust", " chrome ", "", ";mail Léa"] {
+            retenir_recherche(&mut h, t);
+        }
+        assert_eq!(h, ["chrome", "g rust"], "la dernière d'abord, sans doublon ni snippet");
+        (0..80).for_each(|i| retenir_recherche(&mut h, &i.to_string()));
+        assert_eq!((h.len(), h[0].as_str()), (50, "79"));
     }
 
     #[test]

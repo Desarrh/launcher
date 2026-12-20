@@ -198,14 +198,14 @@ fn memoire(q: &str, apps: &Apps) -> Vec<Res> {
                     let image = x.get("type").and_then(|s| s.as_str()) == Some("image");
                     let quand = x.get("quand").and_then(|s| s.as_u64()).unwrap_or(0);
                     let age = crate::moteur::maintenant().saturating_sub(quand) as f32;
-                    let sous = tr!("{genre} · {age} · Entrée recopie", genre = if image { tr!("Capture") } else { tr!("Copie") }, age = socle::ui::ago(age));
+                    let sous = tr!("{genre} · {age}", genre = if image { tr!("Capture") } else { tr!("Copie") }, age = socle::ui::ago(age));
                     Some(Res::new(Ico::Memoire, apercu, sous, Action::Sortie { exe: exe.to_string_lossy().into_owned(), args: vec!["--copier".into(), id] }))
                 })
                 .collect()
         })
         .unwrap_or_default();
     if v.is_empty() {
-        v.push(Res::new(Ico::Memoire, tr!("Clip : rien pour « {q} »", q = q), "", Action::Rien));
+        v.push(Res::new(Ico::Memoire, tr!("Aucun résultat"), "", Action::Rien));
     }
     v
 }
@@ -250,15 +250,15 @@ fn ram(apps: &Apps) -> Vec<Res> {
         let go = |b: u64| crate::calc::decimale(b as f64 / 1_073_741_824.0);
         let used = m.ullTotalPhys - m.ullAvailPhys;
         let titre = tr!("RAM : {u} / {t} Go ({p} %)", u = go(used), t = go(m.ullTotalPhys), p = m.dwMemoryLoad);
-        v.push(Res::new(Ico::Jauge, titre.clone(), tr!("{v} Go libres · Entrée copie", v = go(m.ullAvailPhys)), Action::Copier(titre)));
+        v.push(Res::new(Ico::Jauge, titre.clone(), tr!("{v} Go libres", v = go(m.ullAvailPhys)), Action::Copier(titre)));
     }
     if apps.vigie_dev && let Some(dev) = vigie_dev(apps) {
         if !dev.is_empty() {
-            v.push(Res::new(Ico::Tuer, tr!("{n} serveur de dev ouvert|{n} serveurs de dev ouverts", n = dev.len()), tr!("Entrée : les voir (k)"), Action::Remplir("k ".into())));
+            v.push(Res::new(Ico::Tuer, tr!("{n} serveur|{n} serveurs", n = dev.len()), "", Action::Remplir("k ".into())));
         }
     }
     if let Some(vg) = &apps.vigie {
-        v.push(Res::new(Ico::Jauge, tr!("Ouvrir Lookout"), tr!("Gestionnaire de tâches"), Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
+        v.push(Res::new(Ico::Jauge, tr!("Ouvrir Lookout"), "", Action::Ouvrir { cible: vg.to_string_lossy().into_owned(), args: None, dossier: None }));
     }
     v
 }
@@ -282,7 +282,7 @@ fn penombre_etat(apps: &Apps) -> Vec<Res> {
         sous.push(t.to_lowercase());
     }
     if let Some(p) = j.get("prochaine").and_then(|x| x.as_str()) {
-        sous.push(tr!("prochaine bascule {h}", h = p));
+        sous.push(tr!("puis {h}", h = p));
     }
     let mut r = Res::new(Ico::Jauge, tr!("Control : {n}", n = niveau), sous.join(" · "), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None });
     r.section = Some("Control".into());
@@ -322,9 +322,9 @@ fn bilan(apps: &Apps) -> Vec<Res> {
     };
     let mut v = vec![];
     if !l.is_empty() {
-        v.push(Res::new(Ico::Jauge, l.clone(), tr!("Recap · Entrée copie"), Action::Copier(l)));
+        v.push(Res::new(Ico::Jauge, l.clone(), "Recap", Action::Copier(l)));
     }
-    v.push(Res::new(Ico::Jauge, tr!("Ouvrir Recap"), tr!("La semaine en détail"), Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
+    v.push(Res::new(Ico::Jauge, tr!("Ouvrir Recap"), "", Action::Ouvrir { cible: exe.to_string_lossy().into_owned(), args: None, dossier: None }));
     v
 }
 
@@ -375,7 +375,7 @@ fn taches_lister(q: Option<&str>, apps: &Apps) -> Vec<Res> {
                     };
                     let titre = t.get("titre")?.as_str()?.to_string();
                     let infos = infos_tache(t);
-                    let mut r = Res::new(Ico::Tache, titre, if infos.is_empty() { tr!("Entrée coche").to_string() } else { tr!("{infos} · Entrée coche", infos = infos) }, Action::Sortie { exe: e.clone(), args: vec!["--cocher".into(), id] });
+                    let mut r = Res::new(Ico::Tache, titre, infos, Action::Sortie { exe: e.clone(), args: vec!["--cocher".into(), id] });
                     r.alt = Some(Action::Ouvrir { cible: e.clone(), args: None, dossier: None });
                     r.section = Some(if q.is_some() { tr!("Tâches trouvées") } else { tr!("Ma journée") }.into());
                     Some(r)
@@ -391,7 +391,7 @@ fn sorties(apps: &Apps) -> Vec<Res> {
         Ok(d) => d
             .into_iter()
             .map(|d| {
-                let sous = if d.default { tr!("Sortie actuelle") } else { tr!("Entrée : en faire la sortie par défaut") };
+                let sous = if d.default { tr!("Actuelle") } else { "" };
                 let action = match &apps.control {
                     _ if d.default => Action::Rien,
                     Some(c) if apps.control_son => Action::Sortie { exe: c.to_string_lossy().into_owned(), args: vec!["--sortie".into(), d.name.clone()] },
@@ -539,7 +539,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
             }
         }
         Action::Fenetre { .. } | Action::FermerFenetre { .. } | Action::Epingler => Ok(None), // faits par l'app
-        Action::Espace(_) => Err(tr!("Les espaces s'utilisent depuis la barre").into()),
+        Action::Espace(_) => Err(tr!("Depuis la barre seulement").into()),
         Action::Lancer { exe, args } => sysw::lancer(Path::new(exe), args).map(|_| None),
         Action::Sortie { exe, args } => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -548,7 +548,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
             let (code, out) = sysw::run_capture(Path::new(exe), &a, delai)?;
             let l = ligne(&out);
             if code != 0 && args.first().map(String::as_str) == Some("--copier") {
-                return Err(tr!("Clip n'a pas copié cet élément (protégé ou disparu)").into());
+                return Err(tr!("Non copié").into());
             }
             if code != 0 {
                 return Err(if l.is_empty() { tr!("échec (code {code})", code = code) } else { l });

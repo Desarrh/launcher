@@ -284,33 +284,33 @@ pub struct Ctx<'a> {
 pub fn commandes(apps: &Apps) -> Vec<Res> {
     let ouvrir = |c: &str| Action::Ouvrir { cible: c.into(), args: None, dossier: None };
     let mut v = vec![
-        Res::new(Ico::Commande, tr!("Verrouiller"), tr!("Windows · verrouiller la session"), Action::Sys(Sys::Verrouiller)).cle("cmd:Verrouiller"),
-        Res::new(Ico::Commande, tr!("Veille"), tr!("Windows · mettre en veille"), Action::Sys(Sys::Veille)).confirmer().cle("cmd:Veille"),
-        Res::new(Ico::Commande, tr!("Vider la corbeille"), tr!("Windows · Windows demandera confirmation"), Action::Sys(Sys::ViderCorbeille)).cle("cmd:Vider la corbeille"),
-        Res::new(Ico::Dossier, tr!("Corbeille"), tr!("Windows · ouvrir"), ouvrir("shell:RecycleBinFolder")).cle("cmd:Corbeille"),
-        Res::new(Ico::Son, tr!("Muet"), tr!("Son · couper ou remettre"), Action::Sys(Sys::Muet)).cle("cmd:Muet"),
-        Res::new(Ico::Son, tr!("Volume"), tr!("Son · tape « vol 30 »"), Action::Remplir("vol ".into())).cle("cmd:Volume"),
-        Res::new(Ico::Son, tr!("Sortie audio"), tr!("Son · changer de périphérique"), Action::Remplir(format!("{} ", tr!("sortie")))).cle("cmd:Sortie audio"),
-        Res::new(Ico::Commande, tr!("Accueil de Launcher"), tr!("Plein écran : reprendre, fréquents, projets · Alt+Espace deux fois"), Action::Sys(Sys::Accueil)).cle("cmd:Accueil du Lanceur"),
-        Res::new(Ico::Commande, tr!("Paramètres de Launcher"), tr!("Ouvre settings.json (snippets, réglages)"), Action::Sys(Sys::Reglages)).cle("cmd:Paramètres du Lanceur"),
-        Res::new(Ico::Commande, tr!("Recharger l'index de Launcher"), tr!("Relit apps, jeux et fichiers"), Action::Sys(Sys::Recharger)).cle("cmd:Recharger l'index du Lanceur"),
-        Res::new(Ico::Commande, tr!("Quitter Launcher"), tr!("Ferme l'app (Alt+Espace ne marchera plus)"), Action::Sys(Sys::Quitter)).cle("cmd:Quitter le Lanceur"),
+        Res::new(Ico::Commande, tr!("Verrouiller"), "Windows", Action::Sys(Sys::Verrouiller)).cle("cmd:Verrouiller"),
+        Res::new(Ico::Commande, tr!("Veille"), "Windows", Action::Sys(Sys::Veille)).confirmer().cle("cmd:Veille"),
+        Res::new(Ico::Commande, tr!("Vider la corbeille"), "Windows", Action::Sys(Sys::ViderCorbeille)).cle("cmd:Vider la corbeille"),
+        Res::new(Ico::Dossier, tr!("Corbeille"), "Windows", ouvrir("shell:RecycleBinFolder")).cle("cmd:Corbeille"),
+        Res::new(Ico::Son, tr!("Muet"), tr!("Son"), Action::Sys(Sys::Muet)).cle("cmd:Muet"),
+        Res::new(Ico::Son, tr!("Volume"), "vol 30", Action::Remplir("vol ".into())).cle("cmd:Volume"),
+        Res::new(Ico::Son, tr!("Sortie audio"), tr!("Son"), Action::Remplir(format!("{} ", tr!("sortie")))).cle("cmd:Sortie audio"),
+        Res::new(Ico::Commande, tr!("Accueil de Launcher"), "", Action::Sys(Sys::Accueil)).cle("cmd:Accueil du Lanceur"),
+        Res::new(Ico::Commande, tr!("Paramètres de Launcher"), "settings.json", Action::Sys(Sys::Reglages)).cle("cmd:Paramètres du Lanceur"),
+        Res::new(Ico::Commande, tr!("Recharger l'index de Launcher"), "", Action::Sys(Sys::Recharger)).cle("cmd:Recharger l'index du Lanceur"),
+        Res::new(Ico::Commande, tr!("Quitter Launcher"), "", Action::Sys(Sys::Quitter)).cle("cmd:Quitter le Lanceur"),
     ];
     // « Langue : English » (« Language: Français » en anglais).
     for (code, nom) in socle::i18n::languages().into_iter().filter(|l| l.0 != socle::i18n::current()) {
-        v.push(Res::new(Ico::Commande, tr!("Langue : {nom}", nom = nom), tr!("Launcher · changer de langue"), Action::Sys(Sys::Langue(code.into()))).cle(format!("cmd:langue-{code}")));
+        v.push(Res::new(Ico::Commande, tr!("Langue : {nom}", nom = nom), "", Action::Sys(Sys::Langue(code.into()))).cle(format!("cmd:langue-{code}")));
     }
     if let Some(vg) = &apps.vigie {
         let e = vg.to_string_lossy().into_owned();
-        v.push(Res::new(Ico::Jeu, tr!("Mode jeu"), tr!("Lookout · endort les apps lourdes, plan performances"), Action::Sortie { exe: e.clone(), args: vec!["--avant-jeu".into()] }).confirmer().cle("cmd:Mode jeu"));
-        v.push(Res::new(Ico::Jeu, tr!("Fin du mode jeu"), tr!("Lookout · réveille les apps, rétablit le plan"), Action::Sortie { exe: e, args: vec!["--apres-jeu".into()] }).cle("cmd:Fin du mode jeu"));
-        v.push(Res::new(Ico::Jauge, "RAM", tr!("Mémoire utilisée"), Action::Remplir("ram".into())).cle("cmd:RAM"));
+        v.push(Res::new(Ico::Jeu, tr!("Mode jeu"), "Lookout", Action::Sortie { exe: e.clone(), args: vec!["--avant-jeu".into()] }).confirmer().cle("cmd:Mode jeu"));
+        v.push(Res::new(Ico::Jeu, tr!("Fin du mode jeu"), "Lookout", Action::Sortie { exe: e, args: vec!["--apres-jeu".into()] }).cle("cmd:Fin du mode jeu"));
+        v.push(Res::new(Ico::Jauge, "RAM", "", Action::Remplir("ram".into())).cle("cmd:RAM"));
     }
     if let (Some(u), true) = (&apps.ultimate, apps.ultimate_pick) {
-        v.push(Res::new(Ico::Jeu, tr!("À quoi je joue ?"), tr!("Ultimate · choisit un jeu pour toi"), Action::Lancer { exe: u.to_string_lossy().into_owned(), args: vec!["--pick".into()] }).cle("cmd:À quoi je joue ?"));
+        v.push(Res::new(Ico::Jeu, tr!("À quoi je joue ?"), "Ultimate", Action::Lancer { exe: u.to_string_lossy().into_owned(), args: vec!["--pick".into()] }).cle("cmd:À quoi je joue ?"));
     }
     if apps.bilan_resume {
-        v.push(Res::new(Ico::Jauge, "Recap", tr!("Résumé de la semaine"), Action::Remplir("bilan".into())).cle("cmd:Bilan"));
+        v.push(Res::new(Ico::Jauge, "Recap", "", Action::Remplir("bilan".into())).cle("cmd:Bilan"));
     }
     v
 }
@@ -430,7 +430,7 @@ fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
         v.push(Res::new(Ico::Dossier, tr!("Ouvrir le chemin"), &court, Action::Ouvrir { cible: t.to_string(), args: None, dossier: None }));
     }
     if let Some(c) = calc::eval(t, cx.taux) {
-        v.push(Res::new(Ico::Calc, c.display.clone(), tr!("Sélection « {s} » · Entrée copie", s = court), Action::Copier(c.copy.clone())));
+        v.push(Res::new(Ico::Calc, c.display.clone(), court.as_str(), Action::Copier(c.copy.clone())));
     }
     if (t.starts_with('{') || t.starts_with('[')) && let Ok(j) = serde_json::from_str::<serde_json::Value>(t) {
         let joli = serde_json::to_string_pretty(&j).unwrap_or_default();
@@ -483,8 +483,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         if let Some(d) = cx.derniere {
             let mut r = d.clone();
             // La dernière action enregistrée peut déjà porter la mention, dans l'une ou l'autre langue.
-            let sous = r.sous.trim_start_matches("! · refaire · ").trim_start_matches("! · again · ");
-            r.sous = format!("{} · {sous}", tr!("! · refaire"));
+            r.sous = r.sous.trim_start_matches("! · refaire · ").trim_start_matches("! · again · ").to_string();
             r.section = Some(tr!("Dernière action").into());
             v.push(r);
         }
@@ -533,17 +532,17 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         "y" if a_espace => {
             if let Some(t) = &cx.apps.tube {
                 if reste.is_empty() {
-                    return vec![Res::new(Ico::Video, tr!("Tube : tape ta recherche"), "", Action::Rien)];
+                    return vec![Res::new(Ico::Video, "Tube", "", Action::Rien)];
                 }
-                return vec![Res::new(Ico::Video, tr!("Tube : {q}", q = reste), tr!("Recherche dans Tube"), Action::Ouvrir { cible: t.to_string_lossy().into_owned(), args: Some(quote(reste)), dossier: None })];
+                return vec![Res::new(Ico::Video, tr!("Tube : {q}", q = reste), "", Action::Ouvrir { cible: t.to_string_lossy().into_owned(), args: Some(quote(reste)), dossier: None })];
             }
         }
         "v" if a_espace && cx.apps.memoire_cherche => {
             if reste.chars().count() < 2 {
-                return vec![Res::new(Ico::Memoire, tr!("Clip : tape ce que tu cherches"), tr!("Presse-papiers et captures"), Action::Rien)];
+                return vec![Res::new(Ico::Memoire, "Clip", "", Action::Rien)];
             }
             let v = asyncs(cx, &Req::Memoire(reste.to_string()), reqs);
-            return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, tr!("Clip : recherche…"), reste, Action::Rien)] } else { v };
+            return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, tr!("Clip…"), reste, Action::Rien)] } else { v };
         }
         "t" if cx.apps.taches_cli => return taches(reste, cx, reqs),
         "n" if cx.apps.penombre_cli => return penombre(reste, cx, reqs),
@@ -581,7 +580,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     if matches!(tete.as_str(), "bilan" | "recap") && reste.is_empty() && cx.apps.bilan_resume {
         let v = asyncs(cx, &Req::Bilan, reqs);
-        return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Recap : calcul…"), "", Action::Rien)] } else { v };
+        return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Recap…"), "", Action::Rien)] } else { v };
     }
 
     // Snippets ;nom (ceux de Clip d'abord, puis ceux de Launcher)
@@ -601,7 +600,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
 fn general(q: &str, brut: &str, cx: &Ctx, reqs: &mut Vec<Req>, fichiers: bool) -> Vec<Res> {
     let mut v = vec![];
     if let Some(c) = calc::eval(q, cx.taux) {
-        let mut r = Res::new(Ico::Calc, c.display.clone(), tr!("Entrée copie le résultat"), Action::Copier(c.copy.clone()));
+        let mut r = Res::new(Ico::Calc, c.display.clone(), "", Action::Copier(c.copy.clone()));
         r.couleur = c.color;
         v.push(r);
     }
@@ -672,7 +671,7 @@ fn scenes(reste: &str, cx: &Ctx) -> Vec<Res> {
         let liste: [(&str, &str, &str); 5] = [("jeu", tr!("Jeu"), "game"), ("film", tr!("Film"), "movie"), ("dodo", tr!("Dodo"), "sleep"), ("travail", tr!("Travail"), "work"), ("ia", tr!("IA"), "ai")];
         for (id, nom, en) in liste {
             if let Some(s) = juge(&[id, nom, en]) {
-                let mut r = Res::new(Ico::Commande, tr!("Scène {nom}", nom = nom), tr!("Control · la lancer deux fois y met fin"), Action::Sortie { exe: e.clone(), args: vec!["--scene".into(), id.into()] }).cle(format!("scene:{id}"));
+                let mut r = Res::new(Ico::Commande, tr!("Scène {nom}", nom = nom), "Control", Action::Sortie { exe: e.clone(), args: vec!["--scene".into(), id.into()] }).cle(format!("scene:{id}"));
                 r.section = Some(tr!("Scènes").into());
                 v.push((s + 100, r));
             }
@@ -682,7 +681,7 @@ fn scenes(reste: &str, cx: &Ctx) -> Vec<Res> {
         let niveaux: [(&str, &str); 4] = [("jour", tr!("Jour")), ("soir", tr!("Soir")), ("nuit", tr!("Nuit")), ("grotte", tr!("Grotte"))];
         for (id, nom) in niveaux {
             if let Some(s) = juge(&[id, nom]) {
-                let mut r = Res::new(Ico::Jauge, tr!("Écran : {nom}", nom = nom), tr!("Control · niveau d'écran"), Action::Sortie { exe: e.clone(), args: vec!["--niveau".into(), id.into()] }).cle(format!("niveau:{id}"));
+                let mut r = Res::new(Ico::Jauge, tr!("Écran : {nom}", nom = nom), "Control", Action::Sortie { exe: e.clone(), args: vec!["--niveau".into(), id.into()] }).cle(format!("niveau:{id}"));
                 r.section = Some(tr!("Scènes").into());
                 v.push((s, r));
             }
@@ -705,7 +704,7 @@ fn ligne_espace(mut r: Res) -> Res {
 fn ligne_ouvrir(e: &Espace, cx: &Ctx) -> Res {
     let a_accepter = e.serveur.as_ref().filter(|s| !s.approuve);
     let sous = match a_accepter {
-        Some(s) => tr!("lance « {c} » : Entrée deux fois pour accepter", c = s.ligne),
+        Some(s) => tr!("« {c} » · à accepter", c = s.ligne),
         None => tr!("{n} fenêtre(s) · {u} adresse(s)", n = e.fenetres.len(), u = e.urls.len()),
     };
     let mut r = Res::new(Ico::Code, tr!("Ouvrir « {n} »", n = e.nom), sous, Action::Espace(CmdEspace::Ouvrir(e.nom.clone()))).cle(format!("espace:{}", e.nom));
@@ -717,9 +716,9 @@ fn ligne_ouvrir(e: &Espace, cx: &Ctx) -> Res {
 fn ligne_fermer(e: &Espace, cx: &Ctx, seulement_fenetres: bool) -> Vec<Res> {
     let mut v = vec![];
     if cx.apps.vigie_pause && e.projet.is_some() && !seulement_fenetres {
-        v.push(ligne_espace(Res::new(Ico::Jauge, tr!("Mettre « {n} » en pause", n = e.nom), tr!("Lookout · libère la RAM, retient les positions"), Action::Espace(CmdEspace::Pause(e.nom.clone())))));
+        v.push(ligne_espace(Res::new(Ico::Jauge, tr!("Mettre « {n} » en pause", n = e.nom), "Lookout", Action::Espace(CmdEspace::Pause(e.nom.clone())))));
     }
-    v.push(ligne_espace(Res::new(Ico::Tuer, tr!("Fermer les fenêtres de « {n} »", n = e.nom), tr!("poliment : chaque appli peut demander d'enregistrer"), Action::Espace(CmdEspace::Fermer(e.nom.clone())))));
+    v.push(ligne_espace(Res::new(Ico::Tuer, tr!("Fermer « {n} »", n = e.nom), "", Action::Espace(CmdEspace::Fermer(e.nom.clone())))));
     v
 }
 
@@ -743,13 +742,13 @@ fn espaces(mot: &str, reste: &str, cx: &Ctx) -> Vec<Res> {
         _ => {
             let (premier, suite) = q.split_once(' ').map_or((q, ""), |(a, b)| (a, b.trim()));
             let suite_nom = || Some(suite.to_string()).filter(|s| !s.is_empty());
-            let jeu = |nom: Option<String>| ligne_espace(Res::new(Ico::Jeu, tr!("Basculer vers le jeu"), tr!("pause du projet, mode jeu, scène, Ultimate"), Action::Espace(CmdEspace::Jeu(nom))).confirmer());
-            let travail = |nom: Option<String>| ligne_espace(Res::new(Ico::Terminal, tr!("Revenir au travail"), tr!("défait le mode jeu et la scène, range l'espace"), Action::Espace(CmdEspace::Travail(nom))));
-            let nouveau = || ligne_espace(Res::new(Ico::Fichier, tr!("Enregistrer ce qui est ouvert"), tr!("fenêtres, adresses web, serveur de dev"), Action::Espace(CmdEspace::Nouveau(None))).cle("espace:nouveau"));
+            let jeu = |nom: Option<String>| ligne_espace(Res::new(Ico::Jeu, tr!("Passer au jeu"), "", Action::Espace(CmdEspace::Jeu(nom))).confirmer());
+            let travail = |nom: Option<String>| ligne_espace(Res::new(Ico::Terminal, tr!("Revenir au travail"), "", Action::Espace(CmdEspace::Travail(nom))));
+            let nouveau = || ligne_espace(Res::new(Ico::Fichier, tr!("Nouvel espace"), "", Action::Espace(CmdEspace::Nouveau(None))).cle("espace:nouveau"));
             match socle::fuzzy::fold(premier).as_str() {
                 "jeu" | "game" | "play" => vec![jeu(suite_nom())],
                 "travail" | "work" => vec![travail(suite_nom())],
-                "importer" | "import" if !suite.is_empty() => vec![ligne_espace(Res::new(Ico::Fichier, tr!("Importer des espaces"), tr!("rien ne s'exécute sans ton accord"), Action::Espace(CmdEspace::Importer(suite.trim_matches('"').to_string()))))],
+                "importer" | "import" if !suite.is_empty() => vec![ligne_espace(Res::new(Ico::Fichier, tr!("Importer des espaces"), "", Action::Espace(CmdEspace::Importer(suite.trim_matches('"').to_string()))))],
                 "nouveau" | "new" | "enregistrer" | "save" => vec![nouveau()],
                 _ if q.is_empty() => {
                     let mut v = vec![nouveau()];
@@ -786,7 +785,7 @@ fn micro(reste: &str, cx: &Ctx) -> Vec<Res> {
         .into_iter()
         .filter(|(_, _, mots)| q.is_empty() || mots.split(' ').any(|m| m.starts_with(&q)))
         .map(|(titre, arg, _)| {
-            let mut r = Res::new(Ico::Son, titre, tr!("Control · sourdine"), Action::Sortie { exe: e.clone(), args: vec!["--micro".into(), arg.into()] }).cle(format!("micro:{arg}"));
+            let mut r = Res::new(Ico::Son, titre, "Control", Action::Sortie { exe: e.clone(), args: vec!["--micro".into(), arg.into()] }).cle(format!("micro:{arg}"));
             r.section = Some(tr!("Son").into());
             r
         })
@@ -834,8 +833,8 @@ fn convertir(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         let v = asyncs(cx, &Req::PressePapiers, reqs);
         match v.first().and_then(|r| r.cle.clone()) {
             Some(p) => PathBuf::from(p),
-            None if v.is_empty() && !reqs.is_empty() => return infos(tr!("Convertir : lecture du presse-papiers…").into()),
-            None => return infos(tr!("Convertir : aucun fichier dans le presse-papiers").into()),
+            None if v.is_empty() && !reqs.is_empty() => return infos(tr!("Presse-papiers…").into()),
+            None => return infos(tr!("Aucun fichier").into()),
         }
     } else if std::path::Path::new(&gauche).is_absolute() && !gauche.starts_with("\\\\") && std::path::Path::new(&gauche).is_file() {
         PathBuf::from(&gauche)
@@ -843,18 +842,18 @@ fn convertir(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         let v = asyncs(cx, &Req::Fichiers(gauche.clone()), reqs);
         match v.iter().find(|r| r.ico == Ico::Fichier).and_then(|r| r.cle.clone()) {
             Some(p) => PathBuf::from(p),
-            None if v.is_empty() && !reqs.is_empty() => return infos(tr!("Convertir : je cherche le fichier…").into()),
-            None => return infos(tr!("Convertir : aucun fichier « {f} »", f = gauche)),
+            None if v.is_empty() && !reqs.is_empty() => return infos(tr!("Fichier…").into()),
+            None => return infos(tr!("Aucun fichier").into()),
         }
     };
     // 2. les formats que Viewer propose pour son extension
     let ext = chemin.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext.is_empty() {
-        return infos(tr!("Convertir : « {f} » n'a pas d'extension", f = chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+        return infos(tr!("Sans extension").into());
     }
     let formats = asyncs(cx, &Req::Formats(ext.clone()), reqs);
     if formats.is_empty() {
-        return infos(if reqs.is_empty() { tr!("Convertir : aucune conversion possible pour .{e}", e = ext) } else { tr!("Convertir : formats possibles…").into() });
+        return infos(if reqs.is_empty() { tr!("Aucune conversion").into() } else { tr!("Formats…").into() });
     }
     let nom = chemin.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let e = viewer.to_string_lossy().into_owned();
@@ -878,34 +877,34 @@ fn aide(cx: &Ctx, max: usize, rot: u64) -> Vec<Res> {
     let a = cx.apps;
     let mut v: Vec<(Ico, String, String)> = vec![];
     if a.memoire_cherche {
-        v.push((Ico::Memoire, tr!("clip mot de passe wifi").into(), tr!("Clip · cherche dans ce que tu as copié").into()));
+        v.push((Ico::Memoire, tr!("clip mot de passe wifi").into(), "Clip".into()));
     }
     if a.taches_cli {
-        v.push((Ico::Tache, tr!("+ acheter du lait demain").into(), tr!("Tasks · ajoute une tâche").into()));
+        v.push((Ico::Tache, tr!("+ acheter du lait demain").into(), "Tasks".into()));
     }
     if cx.items.iter().any(|i| i.genre == Genre::Jeu) {
-        v.push((Ico::Jeu, tr!("jouer elden").into(), if a.ultimate_play { tr!("Ultimate · lance le jeu, mode jeu compris") } else { tr!("Lance un jeu") }.into()));
+        v.push((Ico::Jeu, tr!("jouer elden").into(), if a.ultimate_play { "Ultimate" } else { "" }.into()));
     }
     if a.ultimate_pick {
-        v.push((Ico::Jeu, tr!("à quoi je joue ?").into(), tr!("Ultimate · choisit un jeu pour toi").into()));
+        v.push((Ico::Jeu, tr!("à quoi je joue ?").into(), "Ultimate".into()));
     }
     if a.control_scene || a.penombre_cli {
-        v.push((Ico::Commande, tr!("mode nuit").into(), tr!("Control · une scène ou un niveau d'écran").into()));
+        v.push((Ico::Commande, tr!("mode nuit").into(), "Control".into()));
     }
     if a.control_micro {
-        v.push((Ico::Son, tr!("micro off").into(), tr!("Control · coupe le micro").into()));
+        v.push((Ico::Son, tr!("micro off").into(), "Control".into()));
     }
     if a.viewer_convert {
-        v.push((Ico::Fichier, tr!("convertir video.mov en mp4").into(), tr!("Viewer · convertit un fichier de Files ou du presse-papiers").into()));
+        v.push((Ico::Fichier, tr!("convertir video.mov en mp4").into(), "Viewer".into()));
     }
     if a.vigie_dev {
-        v.push((Ico::Tuer, tr!("k :3000").into(), tr!("Lookout · coupe un serveur de dev").into()));
+        v.push((Ico::Tuer, tr!("k :3000").into(), "Lookout".into()));
     }
     if a.bilan_resume {
-        v.push((Ico::Jauge, tr!("recap").into(), tr!("Recap · ta semaine en une ligne").into()));
+        v.push((Ico::Jauge, tr!("recap").into(), "Recap".into()));
     }
     if let Some(p) = cx.projets.first().and_then(|p| p.file_name()) {
-        v.push((Ico::Code, tr!("projet {p}", p = p.to_string_lossy().to_lowercase()), tr!("Ouvre le projet dans l'éditeur").into()));
+        v.push((Ico::Code, tr!("projet {p}", p = p.to_string_lossy().to_lowercase()), "".into()));
     }
     let n = v.len();
     (0..n.min(max))
@@ -932,7 +931,7 @@ fn snippets(n: &str, cx: &Ctx) -> Vec<Res> {
         for s in cx.snippets_clip {
             let Some(sc) = (if n.is_empty() { Some(0) } else { socle::fuzzy::score(&s.nom, n) }) else { continue };
             let (action, sous) = if s.champs.is_empty() {
-                (Action::Sortie { exe: e.clone(), args: vec!["--snippet".into(), s.nom.clone()] }, tr!("Clip · Entrée copie").to_string())
+                (Action::Sortie { exe: e.clone(), args: vec!["--snippet".into(), s.nom.clone()] }, "Clip".to_string())
             } else {
                 (Action::Remplir(format!(";{} ", s.nom)), tr!("Clip · champs : {c}", c = s.champs.join(", ")))
             };
@@ -945,7 +944,7 @@ fn snippets(n: &str, cx: &Ctx) -> Vec<Res> {
         v.push((s, Res::new(Ico::Copier, format!(";{k}"), apercu, Action::Copier(t.clone())).cle(format!("snip:{k}"))));
     }
     if v.is_empty() {
-        return vec![Res::new(Ico::Copier, tr!("Aucun snippet"), tr!("Ajoute-les dans « snippets » des paramètres"), Action::Sys(Sys::Reglages))];
+        return vec![Res::new(Ico::Copier, tr!("Aucun"), "settings.json", Action::Sys(Sys::Reglages))];
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
     v.into_iter().map(|x| x.1).collect()
@@ -965,7 +964,7 @@ fn snippet_champs(exe: &str, s: &SnippetClip, valeurs: &str) -> Res {
             None => infos.push(format!("{c} : …")),
         }
     }
-    let sous = format!("{} · {}", infos.join(" · "), tr!("« | » entre les champs"));
+    let sous = infos.join(" | ");
     Res::new(Ico::Copier, tr!("Copier « {nom} »", nom = s.nom), sous, Action::Sortie { exe: exe.into(), args })
 }
 
@@ -974,7 +973,7 @@ fn fenetres(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     let v = asyncs(cx, &Req::Fenetres, reqs);
     let mut s: Vec<(i32, Res)> = v.into_iter().filter_map(|r| if q.is_empty() { Some((0, r)) } else { socle::fuzzy::score(&format!("{} {}", r.titre, r.sous), q).map(|s| (s, r)) }).collect();
     if s.is_empty() && reqs.is_empty() {
-        return vec![Res::new(Ico::App, tr!("Aucune fenêtre ouverte"), q, Action::Rien)];
+        return vec![Res::new(Ico::App, tr!("Aucune"), q, Action::Rien)];
     }
     s.sort_by(|a, b| b.0.cmp(&a.0));
     s.into_iter().map(|x| x.1).collect()
@@ -990,7 +989,7 @@ pub fn actions_de(r: &Res, apps: &Apps, epingle: bool) -> Vec<Res> {
     let mut v = vec![premiere];
     let mut p = |ico, t: &str, a: Action| v.push(Res::new(ico, t, "", a));
     if let Some(a @ Action::FermerFenetre { .. }) = &r.alt {
-        p(Ico::Tuer, tr!("Fermer la fenêtre"), a.clone());
+        p(Ico::Tuer, tr!("Fermer"), a.clone());
     } else if let Action::Ouvrir { cible, args: None, .. } = &r.action {
         let f = |cmd| Action::Fichier { cmd, chemin: cible.clone() };
         let bas = cible.to_lowercase();
@@ -998,11 +997,11 @@ pub fn actions_de(r: &Res, apps: &Apps, epingle: bool) -> Vec<Res> {
         let programme = appli || [".bat", ".cmd", ".msc"].iter().any(|e| bas.ends_with(e));
         let disque = bas.as_bytes().get(1) == Some(&b':') || bas.starts_with(r"\\");
         if disque && appli || cible.starts_with(crate::sources::DOSSIER_APPLIS) {
-            p(Ico::App, tr!("Ouvrir une nouvelle instance"), f(CmdFichier::Nouvelle));
+            p(Ico::App, tr!("Nouvelle instance"), f(CmdFichier::Nouvelle));
         }
         if disque {
             if programme {
-                p(Ico::Commande, tr!("Lancer en administrateur"), f(CmdFichier::Admin));
+                p(Ico::Commande, tr!("Administrateur"), f(CmdFichier::Admin));
             }
             match &apps.files {
                 Some(x) => p(Ico::Dossier, tr!("Afficher dans Files"), f(CmdFichier::Files(x.to_string_lossy().into_owned()))),
@@ -1033,12 +1032,12 @@ fn quote(s: &str) -> String {
 fn port(p: u16) -> Vec<Res> {
     let l = crate::sysw::listeners(p);
     if l.is_empty() {
-        return vec![Res::new(Ico::Web, tr!("Rien n'écoute sur le port {p}", p = p), "", Action::Rien)];
+        return vec![Res::new(Ico::Web, tr!("Port {p} libre", p = p), "", Action::Rien)];
     }
     let mut v = vec![web(&tr!("Ouvrir http://localhost:{p}", p = p), tr!("Navigateur"), format!("http://localhost:{p}"))];
     for x in l {
         let Some(exe) = x.exe else {
-            v.push(Res::new(Ico::Tuer, format!("{} (pid {})", x.name, x.pid), tr!("Processus protégé : impossible à tuer d'ici"), Action::Rien));
+            v.push(Res::new(Ico::Tuer, format!("{} (pid {})", x.name, x.pid), tr!("Protégé"), Action::Rien));
             continue;
         };
         v.push(Res::new(Ico::Tuer, tr!("Tuer {nom} (pid {pid})", nom = x.name, pid = x.pid), exe.to_string_lossy(), Action::Tuer { pid: x.pid, exe: exe.to_string_lossy().into_owned() }).confirmer());
@@ -1052,7 +1051,7 @@ fn tuer(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     if cx.apps.vigie_dev {
         let v = asyncs(cx, &Req::VigieDev, reqs);
         if v.is_empty() && !reqs.is_empty() {
-            return vec![Res::new(Ico::Tuer, tr!("Lookout : lecture des serveurs…"), "", Action::Rien)];
+            return vec![Res::new(Ico::Tuer, tr!("Lookout…"), "", Action::Rien)];
         }
         let f: Vec<Res> = v
             .into_iter()
@@ -1067,7 +1066,7 @@ fn tuer(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     match port_q {
         Some(p) => port(p).into_iter().filter(|r| matches!(r.action, Action::Tuer { .. })).collect(),
-        None => vec![Res::new(Ico::Tuer, tr!("Aucun serveur de dev trouvé"), if cx.apps.vigie_dev { tr!("d'après Lookout") } else { tr!("Lookout absent : tape « k :port »") }, Action::Rien)],
+        None => vec![Res::new(Ico::Tuer, tr!("Aucun serveur"), if cx.apps.vigie_dev { "" } else { "k :port" }, Action::Rien)],
     }
 }
 
@@ -1089,7 +1088,7 @@ fn taches(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     let liste = asyncs(cx, &Req::TachesLister((!reste.is_empty()).then(|| reste.to_string())), reqs);
     if reste.is_empty() && liste.is_empty() && reqs.is_empty() {
-        v.push(Res::new(Ico::Tache, tr!("Ma journée est vide"), tr!("Tape « t » puis ta tâche pour l'ajouter"), Action::Rien));
+        v.push(Res::new(Ico::Tache, tr!("Aucune tâche"), "", Action::Rien));
     }
     v.extend(liste);
     v
@@ -1118,14 +1117,14 @@ fn penombre(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     }
     // (nom français, nom affiché, détail, arguments) : « n nuit » et « n night » marchent tous les deux.
     let choix: [(&str, &str, &str, &[&str]); 8] = [
-        ("Jour", tr!("Jour"), tr!("Écran normal"), &["--niveau", "jour"]),
-        ("Soir", tr!("Soir"), tr!("Chaud, rétroéclairage au minimum"), &["--niveau", "soir"]),
-        ("Nuit", tr!("Nuit"), tr!("Sombre et rouge"), &["--niveau", "nuit"]),
-        ("Grotte", tr!("Grotte"), tr!("Presque noir, zéro bleu"), &["--niveau", "grotte"]),
-        ("Urgence", tr!("Urgence"), tr!("Tout remettre à la normale"), &["--urgence"]),
-        ("Pause 1 min", tr!("Pause 1 min"), tr!("Couleurs normales une minute"), &["--pause"]),
-        ("Encore 15 min", tr!("Encore 15 min"), tr!("Retarde la bascule automatique"), &["--report"]),
-        ("Noir pur", tr!("Noir pur"), tr!("Éteint l'écran"), &["--noir"]),
+        ("Jour", tr!("Jour"), "", &["--niveau", "jour"]),
+        ("Soir", tr!("Soir"), "", &["--niveau", "soir"]),
+        ("Nuit", tr!("Nuit"), "", &["--niveau", "nuit"]),
+        ("Grotte", tr!("Grotte"), "", &["--niveau", "grotte"]),
+        ("Urgence", tr!("Urgence"), "", &["--urgence"]),
+        ("Pause 1 min", tr!("Pause 1 min"), "", &["--pause"]),
+        ("Encore 15 min", tr!("Encore 15 min"), "", &["--report"]),
+        ("Noir pur", tr!("Noir pur"), "", &["--noir"]),
     ];
     let mut s: Vec<(i32, Res)> = choix
         .iter()
@@ -1164,7 +1163,7 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
             }
             "gh" => match crate::sources::github(p) {
                 Some(u) => web(&tr!("{n} : GitHub", n = n), &u, u.clone()),
-                None => Res::new(Ico::Git, tr!("{n} : pas de dépôt GitHub", n = n), tr!("remote « origin » absent"), Action::Rien),
+                None => Res::new(Ico::Git, tr!("{n} : sans GitHub", n = n), "", Action::Rien),
             },
             _ => match &cx.apps.code {
                 Some(code) => Res::new(Ico::Code, n.as_str(), &ps, Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }),
@@ -1185,17 +1184,17 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
             Some(wt) => (wt.to_string_lossy().into_owned(), Some(format!("-d {}", quote(&ps)))),
             None => ("powershell.exe".to_string(), None),
         };
-        let mut a = vec![Res::new(Ico::Terminal, tr!("Ouvrir dans le terminal"), if cx.apps.wt.is_some() { "Windows Terminal" } else { "PowerShell" }, Action::Ouvrir { cible, args, dossier: Some(ps.clone()) })];
+        let mut a = vec![Res::new(Ico::Terminal, tr!("Terminal"), if cx.apps.wt.is_some() { "Windows Terminal" } else { "PowerShell" }, Action::Ouvrir { cible, args, dossier: Some(ps.clone()) })];
         if let Some(code) = &cx.apps.code {
-            a.push(Res::new(Ico::Code, tr!("Ouvrir dans l'éditeur"), "VS Code", Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }));
+            a.push(Res::new(Ico::Code, tr!("Éditeur"), "VS Code", Action::Ouvrir { cible: code.to_string_lossy().into_owned(), args: Some(quote(&ps)), dossier: None }));
         }
-        a.push(Res::new(Ico::Dossier, tr!("Ouvrir le dossier"), ps.clone(), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }));
+        a.push(Res::new(Ico::Dossier, tr!("Dossier"), ps.clone(), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }));
         match cx.espaces.iter().find(|e| e.projet.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&ps))) {
             Some(e) => a.push(ligne_ouvrir(e, cx)),
-            None => a.push(Res::new(Ico::Fichier, tr!("Enregistrer un espace pour ce projet"), tr!("fenêtres, adresses web, serveur de dev"), Action::Espace(CmdEspace::Nouveau(Some(ps.clone()))))),
+            None => a.push(Res::new(Ico::Fichier, tr!("Enregistrer l'espace"), "", Action::Espace(CmdEspace::Nouveau(Some(ps.clone()))))),
         }
         if let Some(u) = crate::sources::github(p) {
-            a.push(Res::new(Ico::Web, tr!("Voir sur GitHub"), u.trim_start_matches("https://").to_string(), Action::Ouvrir { cible: u, args: None, dossier: None }));
+            a.push(Res::new(Ico::Web, tr!("GitHub"), u.trim_start_matches("https://").to_string(), Action::Ouvrir { cible: u, args: None, dossier: None }));
         }
         for mut r in a {
             r.section = Some(sec.clone());
@@ -1203,7 +1202,7 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
         }
     }
     if v.is_empty() {
-        v.push(Res::new(Ico::Code, tr!("Aucun projet « {nom} »", nom = nom), crate::sources::racine_dev().to_string_lossy(), Action::Rien));
+        v.push(Res::new(Ico::Code, tr!("Aucun"), crate::sources::racine_dev().to_string_lossy(), Action::Rien));
     }
     v
 }
@@ -1416,11 +1415,11 @@ mod tests {
         let mut apps = Apps::default();
         let o = |ico, c: &str| Res::new(ico, "X", "", Action::Ouvrir { cible: c.into(), args: None, dossier: None });
         let noms = |r: &Res, a: &Apps| actions_de(r, a, false).into_iter().map(|x| x.titre).collect::<Vec<_>>();
-        assert_eq!(noms(&o(Ico::App, r"C:\x\a.lnk"), &apps), ["Ouvrir", "Ouvrir une nouvelle instance", "Lancer en administrateur", "Afficher dans l'Explorateur", "Copier le chemin", "Épingler"]);
+        assert_eq!(noms(&o(Ico::App, r"C:\x\a.lnk"), &apps), ["Ouvrir", "Nouvelle instance", "Administrateur", "Afficher dans l'Explorateur", "Copier le chemin", "Épingler"]);
         apps.files = Some(r"C:\f\Files.exe".into());
         assert_eq!(noms(&o(Ico::Fichier, r"C:\x\a.txt"), &apps), ["Ouvrir", "Afficher dans Files", "Copier le chemin", "Ouvrir avec…", "Épingler"]);
         assert_eq!(noms(&o(Ico::Dossier, r"C:\x"), &apps), ["Ouvrir", "Afficher dans Files", "Copier le chemin", "Épingler"]);
-        assert_eq!(noms(&o(Ico::App, r"shell:AppsFolder\F!A"), &apps), ["Ouvrir", "Ouvrir une nouvelle instance", "Épingler"]);
+        assert_eq!(noms(&o(Ico::App, r"shell:AppsFolder\F!A"), &apps), ["Ouvrir", "Nouvelle instance", "Épingler"]);
         assert_eq!(noms(&o(Ico::Web, "https://exemple.fr"), &apps), ["Ouvrir", "Copier l'adresse", "Épingler"]);
         assert!(noms(&Res::new(Ico::App, "X", "", Action::Rien), &apps).is_empty());
         assert!(actions_de(&commandes(&apps)[1], &apps, false)[0].confirmer, "la veille demande toujours confirmation");
@@ -1463,7 +1462,7 @@ mod tests {
         let c = cx(&m, None);
         let (r, reqs) = requete("clip mot de passe wifi", &c);
         assert!(reqs.contains(&Req::Memoire("mot de passe wifi".into())));
-        assert_eq!(r[0].titre, "Clip : recherche…");
+        assert_eq!(r[0].titre, "Clip…");
         // Une appli nommée « Clip Studio » reste trouvable : le mot clé ne cache rien.
         let (r, _) = requete("clip studio", &c);
         assert!(r.iter().any(|x| x.titre == "Clip Studio"));
