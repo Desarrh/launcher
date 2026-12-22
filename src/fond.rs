@@ -283,12 +283,34 @@ fn accueil_direct() {
     afficher(true);
 }
 
-/// Dossiers où les boutiques installent leurs jeux.
-const DOSSIERS_JEUX: [&str; 8] = ["\\steamapps\\common\\", "\\epic games\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\xboxgames\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\"];
+/// Dossiers où les boutiques installent leurs jeux, et ceux des jeux qui ont leur propre lanceur.
+const DOSSIERS_JEUX: [&str; 24] = [
+    "\\steamapps\\common\\", "\\epic games\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\xboxgames\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\",
+    "\\rockstar games\\", "\\amazon games\\", "\\itch\\apps\\", "\\hoyoplay\\games\\", "\\world of warcraft\\", "\\overwatch\\", "\\hearthstone\\", "\\diablo ",
+    "\\starcraft", "\\heroes of the storm\\", "\\call of duty", "\\.minecraft\\", "\\minecraft", "microsoft.4297127d64ec6_", "\\roblox\\", "\\battlestate games\\",
+];
+
+/// Dossiers des jeux ajoutés à la main dans Ultimate (en minuscules).
+static JEUX_CONNUS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Retient où sont les jeux de la liste : en plein écran, ils gardent leurs touches.
+pub fn connaitre_jeux(items: &[crate::sources::Item]) {
+    let v = items.iter().filter(|i| i.genre == crate::sources::Genre::Jeu).filter_map(|i| dossier_de_jeu(&i.cible)).collect();
+    if let Ok(mut j) = JEUX_CONNUS.lock() {
+        *j = v;
+    }
+}
+
+/// `D:\\Jeux\\Truc\\truc.exe` → `d:\\jeux\\truc\\` ; rien pour une adresse ou un exe à la racine d'un disque.
+fn dossier_de_jeu(cible: &str) -> Option<String> {
+    let c = cible.trim_matches('"').to_lowercase();
+    let (d, _) = c.strip_suffix(".exe")?.rsplit_once('\\')?;
+    (c.as_bytes().get(1) == Some(&b':') && d.len() > 3).then(|| format!("{d}\\"))
+}
 
 fn exe_de_jeu(exe: &str) -> bool {
     let e = exe.to_lowercase();
-    DOSSIERS_JEUX.iter().any(|d| e.contains(d))
+    DOSSIERS_JEUX.iter().any(|d| e.contains(d)) || JEUX_CONNUS.lock().is_ok_and(|j| j.iter().any(|d| e.starts_with(d.as_str())))
 }
 
 /// Un jeu occupe tout l'écran : plein écran exclusif, ou fenêtre sans bord de la taille de l'écran
@@ -488,6 +510,12 @@ mod tests {
     fn jeux_reconnus_a_leur_dossier() {
         assert!(exe_de_jeu(r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe") && exe_de_jeu(r"C:\Program Files\Epic Games\X\x.exe"));
         assert!(!exe_de_jeu(r"C:\Program Files\Google\Chrome\Application\chrome.exe") && !exe_de_jeu(r"C:\Program Files\VideoLAN\VLC\vlc.exe"));
+        assert!(exe_de_jeu(r"C:\Program Files (x86)\Overwatch\_retail_\Overwatch.exe") && exe_de_jeu(r"C:\Users\x\AppData\Roaming\.minecraft\runtime\bin\javaw.exe"));
+        // un jeu ajouté à la main dans Ultimate, installé n'importe où
+        assert!(!exe_de_jeu(r"D:\Mes jeux\Truc\bin\truc-dx12.exe"));
+        let it = |cible: &str| crate::sources::Item { genre: crate::sources::Genre::Jeu, nom: "Truc".into(), cible: cible.into(), detail: String::new(), img: None, id: None };
+        connaitre_jeux(&[it(r"D:\Mes jeux\Truc\Truc.exe"), it("steam://rungameid/1"), it(r"E:\seul.exe")]);
+        assert!(exe_de_jeu(r"D:\Mes jeux\Truc\bin\truc-dx12.exe") && !exe_de_jeu(r"E:\autre\vlc.exe"));
     }
 
     #[test]

@@ -359,7 +359,6 @@ Rechargement… = Reloading…
 Enregistrer l'espace = Save workspace
 « {c} » · à accepter = "{c}" · to accept
 Fermer « {n} » = Close "{n}"
-{n} espace(s) importé(s) = {n} workspace(s) imported
 Passer au jeu = Switch to gaming
 retour : « espace travail » = undo: "workspace work"
 Adresses web = Web addresses
@@ -404,3 +403,13 @@ Sortie illisible = Can't read output
 {exe} : refusé (code {code}) = {exe}: refused (code {code})
 g chat → https://…?q=chat = g cat → https://…?q=cat
 lancer = run
+= {v} (radians) = = {v} (radians)
+Choisir le dossier des projets = Choose the projects folder
+Réglages ignorés : {l} = Settings ignored: {l}
+déplacement refusé (appli en administrateur ?) = move refused (app run as administrator?)
+espace = workspace
+fenêtre disparue = window gone
+fermeture refusée = close refused
+pas encore accepté : « ouvrir {n} » = not accepted yet: "open {n}"
+settings.json, ligne {n} : à corriger, rien n'est enregistré = settings.json, line {n}: fix it, nothing is being saved
+{p} · à accepter = {p} · to accept

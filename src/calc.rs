@@ -53,15 +53,22 @@ pub fn parse_ecb(xml: &str) -> Option<Rates> {
 
 // ---------- Affichage ----------
 
-/// Nombre fini et d'ordre de grandeur affichable.
 fn fin(v: f64) -> Option<f64> {
-    (v.is_finite() && v.abs() < 1e15).then_some(v)
+    v.is_finite().then_some(v)
 }
 
-/// `sig` chiffres significatifs (au moins ceux de la partie entière), sans zéros traînants, point décimal.
+/// Au-delà, un f64 ne tient plus chaque unité : ses derniers chiffres seraient faux.
+const ENTIERS_JUSTES: f64 = 9_007_199_254_740_992.0;
+
+/// `sig` chiffres significatifs (au moins ceux de la partie entière), sans zéros traînants, point
+/// décimal. Très grand : `1.84467440737096e19`.
 fn num(v: f64, sig: usize) -> String {
     if v == 0.0 {
         return "0".into();
+    }
+    if v.abs() > ENTIERS_JUSTES {
+        let v: f64 = format!("{v:.14e}").parse().unwrap_or(v);
+        return format!("{v:e}");
     }
     let ent = if v.abs() >= 1.0 { v.abs().log10().floor() as usize + 1 } else { 0 };
     let arrondi: f64 = format!("{:.*e}", sig.max(ent) - 1, v).parse().unwrap_or(v);
@@ -70,7 +77,17 @@ fn num(v: f64, sig: usize) -> String {
 
 /// Format de la langue affichée.
 fn local(s: &str) -> String {
-    separer(s, socle::i18n::current() == "fr")
+    let fr = socle::i18n::current() == "fr";
+    match s.split_once('e') {
+        Some((m, e)) => format!("{} × 10^{e}", separer(m, fr)),
+        None => separer(s, fr),
+    }
+}
+
+/// Résultat d'une conversion à l'écran : tel quel s'il est court (273,15), sinon quatre chiffres.
+fn court(v: f64) -> String {
+    let exact = num(v, 10);
+    if exact.split_once('.').is_none_or(|(_, d)| d.len() <= 3) { exact } else { num(v, 4) }
 }
 
 /// Une décimale, avec le séparateur de la langue (« 1,5 » / « 1.5 »).
@@ -122,8 +139,44 @@ fn anglais() -> bool {
     socle::i18n::current() == "en"
 }
 
-fn lex(s: &str) -> Option<Vec<T>> {
+/// « 1 234,50 » → « 1234,50 » : une espace devant exactement trois chiffres sépare les milliers.
+fn coller_milliers(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
+    let chiffre = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    let mut o = String::with_capacity(s.len());
+    // chiffres de la partie entière en cours ; après une virgule, plus de milliers
+    let (mut suite, mut decimales, mut groupes) = (0, false, false);
+    for (i, &x) in c.iter().enumerate() {
+        if x.is_ascii_digit() {
+            suite += 1;
+        } else if x == ',' || x == '.' {
+            decimales = true;
+        } else if x.is_whitespace() && !decimales && (1..=3).contains(&suite) && (!groupes || suite == 3) && chiffre(i + 1) && chiffre(i + 2) && chiffre(i + 3) && !chiffre(i + 4) {
+            (suite, groupes) = (0, true);
+            continue;
+        } else {
+            (suite, decimales, groupes) = (0, false, false);
+        }
+        o.push(x);
+    }
+    o
+}
+
+/// « 12/05/2026 », « 12-05-2026 », « 2026-05-12 » : une date, pas une division.
+fn est_une_date(q: &str) -> bool {
+    let Some(sep) = q.chars().find(|c| !c.is_ascii_digit()).filter(|c| "/-.".contains(*c)) else { return false };
+    let p: Vec<&str> = q.split(sep).collect();
+    let [a, b, c] = p[..] else { return false };
+    let n = |x: &str| x.parse::<u32>().unwrap_or(0);
+    match (a.len(), b.len(), c.len()) {
+        (1..=2, 1..=2, 4) => (1..=31).contains(&n(a)) && (1..=31).contains(&n(b)) && (n(a) <= 12 || n(b) <= 12) && n(c) > 0,
+        (4, 1..=2, 1..=2) => (1..=12).contains(&n(b)) && (1..=31).contains(&n(c)) && n(a) > 0,
+        _ => false,
+    }
+}
+
+fn lex(s: &str) -> Option<Vec<T>> {
+    let c: Vec<char> = coller_milliers(s).chars().collect();
     let (mut i, mut t) = (0, vec![]);
     let nb = |x: char| x.is_ascii_digit() || x == '.' || x == ',';
     while i < c.len() {
@@ -137,13 +190,16 @@ fn lex(s: &str) -> Option<Vec<T>> {
             i = j;
         } else if ch.is_alphabetic() {
             let j = (i..c.len()).find(|&j| !c[j].is_alphabetic()).unwrap_or(c.len());
-            t.push(T::I(c[i..j].iter().collect()));
+            let w: String = c[i..j].iter().collect();
+            // « 3x4 », « 3 x 4 »
+            let fois = w == "x" && matches!(t.last(), Some(T::N(_) | T::O(')' | '%')));
+            t.push(if fois { T::O('*') } else { T::I(w) });
             i = j;
         } else {
             t.push(T::O(match ch {
                 '×' => '*',
                 '÷' => '/',
-                '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')' => ch,
+                '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')' | '°' => ch,
                 _ => return None,
             }));
             i += 1;
@@ -158,6 +214,8 @@ struct P {
     i: usize,
     d: u32,
     ops: bool,
+    /// Un angle sans « ° » ni pi est passé dans sin, cos ou tan : le dire, il est en radians.
+    rad: bool,
 }
 
 impl P {
@@ -233,9 +291,9 @@ impl P {
     }
     fn post(&mut self) -> Option<f64> {
         let mut a = self.atom()?;
-        while self.op("%").is_some() {
+        while let Some(o) = self.op("%°") {
             self.ops = true;
-            a /= 100.0;
+            a = if o == '%' { a / 100.0 } else { a.to_radians() };
         }
         Some(a)
     }
@@ -257,10 +315,14 @@ impl P {
                     _ => {}
                 }
                 self.op("(")?;
+                let debut = self.i;
                 let x = self.add()?;
+                if x != 0.0 && matches!(w.as_str(), "sin" | "cos" | "tan") {
+                    self.rad |= !self.t[debut..self.i].iter().any(|t| *t == T::O('°') || *t == T::I("pi".into()));
+                }
                 self.op(")")?;
                 Some(match w.as_str() {
-                    "sqrt" => x.sqrt(),
+                    "sqrt" | "racine" => x.sqrt(),
                     "abs" => x.abs(),
                     "round" => x.round(),
                     "floor" => x.floor(),
@@ -278,13 +340,13 @@ impl P {
     }
 }
 
-/// (valeur, est-un-vrai-calcul)
-fn raw(s: &str) -> Option<(f64, bool)> {
+/// (valeur, est-un-vrai-calcul, angle en radians)
+fn raw(s: &str) -> Option<(f64, bool, bool)> {
     let t = lex(&s.to_lowercase())?;
     let n = t.len();
-    let mut p = P { t, i: 0, d: 0, ops: false };
+    let mut p = P { t, i: 0, d: 0, ops: false, rad: false };
     let v = p.add()?;
-    (p.i == n).then_some((v, p.ops && n > 1)) // "42" ou "pi" seuls ne sont pas des calculs
+    (p.i == n).then_some((v, p.ops && n > 1, p.rad)) // "42" ou "pi" seuls ne sont pas des calculs
 }
 
 /// "15% de 80", "15% of 80"
@@ -295,15 +357,22 @@ fn pct_of(q: &str) -> Option<f64> {
 }
 
 fn calc(q: &str) -> Option<Calc> {
-    let v = match pct_of(q) {
-        Some(v) => v,
+    // « =2+2 », « 2+2= »
+    let q = q.strip_prefix('=').unwrap_or(q);
+    let q = q.strip_suffix('=').unwrap_or(q).trim();
+    if est_une_date(q) {
+        return None;
+    }
+    let (v, rad) = match pct_of(q) {
+        Some(v) => (v, false),
         None => {
-            let (v, ok) = raw(q)?;
-            ok.then_some(v)?
+            let (v, ok, rad) = raw(q)?;
+            (ok.then_some(v)?, rad)
         }
     };
     let v = fin(v)?;
-    Some(simple(format!("= {}", local(&num(v, 10))), num(v, 10)))
+    let texte = local(&num(v, 10));
+    Some(simple(if rad { tr!("= {v} (radians)", v = texte) } else { format!("= {texte}") }, num(v, 10)))
 }
 
 // ---------- Unités ----------
@@ -313,27 +382,27 @@ fn calc(q: &str) -> Option<Calc> {
 // S vitesse (m/s) D données (octet) H temps (s) A surface (m2)
 type Row = (&'static [&'static str], char, f64, f64, &'static str);
 const U: &[Row] = &[
-    (&["mm"], 'L', 0.001, 0.0, "mm"),
-    (&["cm"], 'L', 0.01, 0.0, "cm"),
-    (&["m"], 'L', 1.0, 0.0, "m"),
-    (&["km"], 'L', 1000.0, 0.0, "km"),
+    (&["mm", "millimetre"], 'L', 0.001, 0.0, "mm"),
+    (&["cm", "centimetre"], 'L', 0.01, 0.0, "cm"),
+    (&["m", "metre", "meter"], 'L', 1.0, 0.0, "m"),
+    (&["km", "kilometre", "kilometer"], 'L', 1000.0, 0.0, "km"),
     (&["in", "inch", "inches", "pouce"], 'L', 0.0254, 0.0, "in"),
     (&["ft", "feet", "foot", "pied"], 'L', 0.3048, 0.0, "ft"),
     (&["yd", "yard"], 'L', 0.9144, 0.0, "yd"),
     (&["mi", "mile"], 'L', 1609.344, 0.0, "mi"),
     (&["mg"], 'M', 0.001, 0.0, "mg"),
-    (&["g"], 'M', 1.0, 0.0, "g"),
-    (&["kg"], 'M', 1000.0, 0.0, "kg"),
-    (&["t"], 'M', 1e6, 0.0, "t"),
-    (&["oz"], 'M', 28.349523125, 0.0, "oz"),
-    (&["lb", "livre"], 'M', 453.59237, 0.0, "lb"),
+    (&["g", "gramme", "gram"], 'M', 1.0, 0.0, "g"),
+    (&["kg", "kilo", "kilogramme", "kilogram"], 'M', 1000.0, 0.0, "kg"),
+    (&["t", "tonne"], 'M', 1e6, 0.0, "t"),
+    (&["oz", "once", "ounce"], 'M', 28.349523125, 0.0, "oz"),
+    (&["lb", "livre", "pound"], 'M', 453.59237, 0.0, "lb"),
     (&["c", "°c", "celsius"], 'T', 1.0, 0.0, "°C"),
     (&["f", "°f", "fahrenheit"], 'T', 5.0 / 9.0, -32.0, "°F"),
     (&["k", "kelvin"], 'T', 1.0, -273.15, "K"),
     (&["ml"], 'V', 0.001, 0.0, "ml"),
     (&["cl"], 'V', 0.01, 0.0, "cl"),
-    (&["l", "litre"], 'V', 1.0, 0.0, "l"),
-    (&["gal"], 'V', 3.785411784, 0.0, "gal"),
+    (&["l", "litre", "liter"], 'V', 1.0, 0.0, "l"),
+    (&["gal", "gallon"], 'V', 3.785411784, 0.0, "gal"),
     (&["floz"], 'V', 0.0295735295625, 0.0, "fl oz"),
     (&["tasse", "cup"], 'V', 0.25, 0.0, "tasse"),
     (&["kmh", "km/h"], 'S', 1.0 / 3.6, 0.0, "km/h"),
@@ -355,9 +424,9 @@ const U: &[Row] = &[
     (&["mbit"], 'D', 125_000.0, 0.0, "mbit"),
     (&["gbit"], 'D', 125_000_000.0, 0.0, "gbit"),
     (&["ms"], 'H', 0.001, 0.0, "ms"),
-    (&["s", "sec", "seconde"], 'H', 1.0, 0.0, "s"),
-    (&["min"], 'H', 60.0, 0.0, "min"),
-    (&["h", "heure"], 'H', 3600.0, 0.0, "h"),
+    (&["s", "sec", "seconde", "second"], 'H', 1.0, 0.0, "s"),
+    (&["min", "minute"], 'H', 60.0, 0.0, "min"),
+    (&["h", "heure", "hour"], 'H', 3600.0, 0.0, "h"),
     (&["j", "jour", "day"], 'H', 86400.0, 0.0, "j"),
     (&["sem", "semaine", "week"], 'H', 604800.0, 0.0, "sem"),
     (&["an", "year"], 'H', 31557600.0, 0.0, "an"),
@@ -379,10 +448,10 @@ fn units(s: &str) -> Vec<&'static Row> {
 
 /// "50€" / "€50" / "10 km" -> (50.0, "€")
 fn split_num(a: &str) -> Option<(f64, String)> {
-    let a = a.trim();
+    let a = coller_milliers(a.trim());
     let a = match a.chars().next().filter(|c| "€$£¥".contains(*c)) {
         Some(c) => format!("{} {c}", &a[c.len_utf8()..]),
-        None => a.to_string(),
+        None => a,
     };
     let end = a
         .char_indices()
@@ -398,7 +467,9 @@ fn currency(u: &str) -> Option<String> {
         "€" => "EUR".into(),
         "$" => "USD".into(),
         "£" => "GBP".into(),
-        "¥" => "JPY".into(),
+        "¥" | "yen" | "yens" => "JPY".into(),
+        "euro" | "euros" => "EUR".into(),
+        "dollar" | "dollars" => "USD".into(),
         _ if u.len() == 3 && u.chars().all(|c| c.is_ascii_alphabetic()) => u.to_uppercase(),
         _ => return None,
     })
@@ -411,10 +482,7 @@ fn conv2(a: &str, b: &str, rates: &Rates) -> Option<Calc> {
         for y in units(&ub) {
             if x.1 == y.1 {
                 let r = fin((v + x.3) * x.2 / y.2 - y.3)?;
-                return Some(simple(
-                    format!("{} {} = {} {}", local(&num(v, 10)), tr!(x.4), local(&num(r, 4)), tr!(y.4)),
-                    num(r, 4),
-                ));
+                return Some(simple(format!("{} {} = {} {}", local(&num(v, 10)), tr!(x.4), local(&court(r)), tr!(y.4)), num(r, 10)));
             }
         }
     }
@@ -426,11 +494,12 @@ fn conv2(a: &str, b: &str, rates: &Rates) -> Option<Calc> {
     Some(simple(format!("{} {from} = {} {to}{date}", local(&num(v, 10)), local(&r2)), r2))
 }
 
-/// "<nombre> <unité> en|to|in|-> <unité>", unités ou devises.
+/// "<nombre> <unité> en|vers|to|in|-> <unité>", unités ou devises.
 fn convert(q: &str, rates: &Rates) -> Option<Calc> {
-    let l = q.to_lowercase();
-    for sep in ["->", " en ", " to ", " in "] {
-        for (i, _) in l.match_indices(sep) {
+    let l = q.to_lowercase().replace(['é', 'è', 'ê'], "e");
+    for sep in ["->", "→", " en ", " vers ", " to ", " in "] {
+        // les séparateurs peuvent se chevaucher : « 10 in in cm »
+        for i in (0..l.len()).filter(|&i| l.is_char_boundary(i) && l[i..].starts_with(sep)) {
             if let Some(c) = conv2(&l[..i], &l[i + sep.len()..], rates) {
                 return Some(c);
             }
@@ -547,7 +616,7 @@ mod tests {
         assert_eq!(d("1000*1.2345").unwrap(), "= 1\u{202f}234,5");
         assert_eq!(cp("1000*1.2345").unwrap(), "1234.5");
         assert_eq!(d("1000000*3").unwrap(), "= 3\u{202f}000\u{202f}000");
-        assert!(d("1 234 + 1").is_none());
+        assert_eq!(cp("1 234 + 1").unwrap(), "1235");
     }
 
     #[test]
@@ -588,7 +657,7 @@ mod tests {
     #[test]
     fn unites() {
         assert_eq!(d("10 km en mi").unwrap(), "10 km = 6,214 mi");
-        assert_eq!(cp("10 km en mi").unwrap(), "6.214");
+        assert_eq!(cp("10 km en mi").unwrap(), "6.213711922");
         assert_eq!(d("10KM TO MI").unwrap(), "10 km = 6,214 mi");
         assert_eq!(d("10km->mi").unwrap(), "10 km = 6,214 mi");
         assert_eq!(d("5 miles in km").unwrap(), "5 mi = 8,047 km");
@@ -598,7 +667,7 @@ mod tests {
         assert_eq!(d("1 km en mm").unwrap(), "1 km = 1\u{202f}000\u{202f}000 mm");
         assert_eq!(d("100 c en f").unwrap(), "100 °C = 212 °F");
         assert_eq!(d("32 °f en c").unwrap(), "32 °F = 0 °C");
-        assert_eq!(d("0 c to k").unwrap(), "0 °C = 273,1 K");
+        assert_eq!(d("0 c to k").unwrap(), "0 °C = 273,15 K");
         assert_eq!(d("1 tasse en ml").unwrap(), "1 tasse = 250 ml");
         assert_eq!(d("100 kmh en mph").unwrap(), "100 km/h = 62,14 mph");
         assert_eq!(d("10 ms en kmh").unwrap(), "10 m/s = 36 km/h");
@@ -611,6 +680,44 @@ mod tests {
         assert_eq!(d("2 semaines en jours").unwrap(), "2 sem = 14 j");
         assert_eq!(d("1 ha en m2").unwrap(), "1 ha = 10\u{202f}000 m2");
         assert_eq!(d("1 acre en m²").unwrap(), "1 acre = 4\u{202f}047 m2");
+    }
+
+    #[test]
+    fn nombres_tapes_comme_a_la_main() {
+        for (q, copie) in [
+            ("1 000 * 3", "3000"),
+            ("1 234,50 + 10", "1244.5"),
+            ("1\u{202f}234\u{202f}567 + 1", "1234568"),
+            ("=2+2", "4"),
+            ("= 2 + 2", "4"),
+            ("2+2=", "4"),
+            ("2^50", "1125899906842624"),
+            ("2^64", "1.84467440737096e19"),
+            ("3x4", "12"),
+            ("3 x 4", "12"),
+            ("(1+2)x4", "12"),
+            ("racine(16)", "4"),
+            ("sin(90°)", "1"),
+            ("10 in in cm", "25.4"),
+            ("10 km vers mi", "6.213711922"),
+            ("10 mètres en pieds", "32.80839895"),
+            ("5 gallons en litres", "18.92705892"),
+            ("1 234 m en km", "1.234"),
+            ("1234567 m en km", "1234.567"),
+            ("0 c en k", "273.15"),
+            ("100 euros en dollars", "108.12"),
+        ] {
+            assert_eq!(cp(q).as_deref(), Some(copie), "{q}");
+        }
+        assert_eq!(d("2^64").unwrap(), "= 1,84467440737096 × 10^19");
+        assert_eq!(d("1234567 m en km").unwrap(), "1\u{202f}234\u{202f}567 m = 1\u{202f}234,567 km");
+        assert_eq!(d("sin(90)").unwrap(), "= 0,8939966636 (radians)");
+        assert_eq!(d("sin(pi/2)").unwrap(), "= 1");
+        // une date n'est pas une division ; « 24/7 » et « 22/12 » restent des calculs
+        for q in ["12/05/2026", "31-12-2026", "2026-12-05", "1 23 4", "1 2345 + 1", "3x", "x4", "1,5 000 + 1"] {
+            assert!(d(q).is_none(), "{q}");
+        }
+        assert!(d("24/7").is_some() && d("22/12").is_some());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! des appels Win32 ordinaires (lister, déplacer, `WM_CLOSE`) : aucune injection, aucun droit admin.
 use crate::espace::{Ecran, EtatFen, Fenetre, Rect, Systeme};
 use crate::sysw;
+use socle::tr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -117,7 +118,7 @@ impl Systeme for Reel {
             // Deux fois : entre écrans de densités différentes, Windows redimensionne au passage.
             for _ in 0..2 {
                 if SetWindowPos(h, std::ptr::null_mut(), r.x, r.y, r.l, r.h, SWP_NOZORDER | SWP_NOACTIVATE) == 0 {
-                    return Err("déplacement refusé (fenêtre d'une appli élevée ?)".into());
+                    return Err(tr!("déplacement refusé (appli en administrateur ?)").into());
                 }
             }
             if etat == EtatFen::Max {
@@ -129,14 +130,14 @@ impl Systeme for Reel {
 
     fn fermer(&self, h: isize) -> Result<(), String> {
         // WM_CLOSE : l'appli décide (elle peut demander d'enregistrer). Jamais de TerminateProcess.
-        if unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) } == 0 { Err("fermeture refusée".into()) } else { Ok(()) }
+        if unsafe { PostMessageW(h as HWND, WM_CLOSE, 0, 0) } == 0 { Err(tr!("fermeture refusée").into()) } else { Ok(()) }
     }
 
     fn montrer(&self, h: isize) -> Result<(), String> {
         let h = h as HWND;
         unsafe {
             if IsWindow(h) == 0 {
-                return Err("fenêtre disparue".into());
+                return Err(tr!("fenêtre disparue").into());
             }
             if IsIconic(h) != 0 {
                 ShowWindowAsync(h, SW_RESTORE);

@@ -7,6 +7,13 @@ Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A
 **0.11.0** : socle 0.6.1 (bandeau de mise à jour `socle::ui::maj` + `Installation`, fermeture même barre cachée ; `set_fenetre` non appelé : le fond « Windows » de la barre reste la capture de l'écran, comme avant) ; snippets de Clip (`Clip --snippets --json` à l'ouverture, `--snippet <nom> --champ K=V` ; marqueur `MemoireCli`/`ClipCli` avec `snippets snippet`).
 
 **0.12.0 : espaces de travail** (`espace.rs` : modèle, reconnaissance des fenêtres, ouvrir/pause/fermer/jeu/retour, assistant ; `fenetres.rs` : Win32 ; tout passe par le trait `Systeme`, simulé dans les tests, `Muet` en mode test). Fenêtre reconnue par programme + clé du titre (nom du projet) ou titre exact ; sans clé ni titre elle n'est jamais fermée. Pause par `Lookout --pause-projet/--reveil-projet` (marqueur `pause-projet reveil-projet`). Positions enregistrées en fractions de l'écran (écran par son nom, repli écran principal).
+**0.16.0 : les 22 défauts de l'audit du 22/12/2026.**
+- Classement : sélection, applis, commandes et pages de Windows triées ensemble (`moteur::chercher`, `selection_pour`) ; un mot entier du nom gagne ; une commande tapée à moitié passe derrière. Un mot clair laisse la première place à une appli qui porte tous les mots (`Lien::Nom`), une ligne vide ne se montre que seule. `noms.rs` : noms courants (« cmd »). `classement.rs` : 107 requêtes, le test échoue si le score baisse.
+- `lecture.rs` : settings.json lu champ par champ ; faute de syntaxe = signalée, fichier jamais réécrit (`Etat::gele`), copies `.bad` et `.bon`.
+- Espaces : `a_accepter` sur un espace importé, rien n'est lancé avant deux Entrée ; jamais de remplacement (`espace::ajouter`) ; clé de fenêtre = mot entier.
+- Rien de privé dans « Dernière action » (`Res::prive`) ; les choix exacts perdent les 250 plus anciens (`requetes_le`), plus jamais tous.
+- `dossier_projets` : réglage `projets`, sinon le dossier des applis ; plus de repli sur `C:\Dev`.
+- `essais.rs` : la barre entière sans fenêtre (clavier, messages, réglages), profil temporaire.
 **0.15.0** : textes courts partout (sous-titre seulement s'il apprend quelque chose, pied réduit à Ctrl K et Tab : la ligne choisie montre déjà ses touches) ; flèche haut sur la barre vide rappelle les recherches (`historique`, 50, jamais `;snippet`).
 **0.14.0 (interface, à valider)** :
 - `mots.rs` : `mots` dans les réglages (`mot`, `nom`, `cible`, `args`), adresse ou programme, `{query}` remplacé ; arguments séparés, jamais de chaîne de shell. Éditeur dans les réglages de l'accueil (`reglage_mots`), relu à chaque ouverture comme `snippets`. Les lettres de la barre (`p d y v t n k c f +`) ne peuvent pas être prises.

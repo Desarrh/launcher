@@ -89,7 +89,7 @@ impl App {
         vus.sort_by(|a, b| b.2.cmp(&a.2));
         let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it, &self.d.apps)), *t)).collect();
         vus.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
-        let mut frequents: Vec<(Res, u32)> = self.s.epingles.iter().map(|r| (en_grand(r.clone()), 0)).collect();
+        let mut frequents: Vec<(Res, u32)> = self.s.epingles.iter().map(|r| (en_grand(self.epingle_a_jour(r)), 0)).collect();
         let pris = |c: &str| frequents.iter().any(|(r, _)| r.cle.as_deref() == Some(c)) || reprendre.iter().any(|(r, _)| r.cle.as_deref() == Some(c));
         let autres: Vec<(Res, u32)> = vus.iter().filter(|(it, _, _)| !pris(&it.cible)).take(10).map(|(it, n, _)| (en_grand(moteur::item_res(it, &self.d.apps)), *n)).collect();
         frequents.extend(autres);
@@ -108,13 +108,8 @@ impl App {
 
         let actions: Vec<Res> = ["cmd:Veille", "cmd:Mode jeu", "cmd:Verrouiller"].iter().filter_map(|k| moteur::commandes(&self.d.apps).into_iter().find(|r| r.cle.as_deref() == Some(*k))).collect();
 
-        for r in reprendre.iter().map(|x| &x.0).chain(frequents.iter().map(|x| &x.0)) {
-            if let Some(k) = &r.img
-                && !self.icones.contains_key(k)
-            {
-                self.icones.insert(k.clone(), None);
-                let _ = self.tx_ico.send(k.clone());
-            }
+        for k in reprendre.iter().map(|x| &x.0).chain(frequents.iter().map(|x| &x.0)).filter_map(|r| r.img.clone()).collect::<Vec<_>>() {
+            self.demander_icone(k);
         }
         Vitrine { reprendre, frequents, projets, actions }
     }
@@ -142,14 +137,19 @@ impl App {
 
     /// Clic sur une ligne ou une action (une action risquée veut un 2e clic).
     fn lancer(&mut self, r: Res) {
-        if r.confirmer && self.confirm_clic != r.cle {
-            self.confirm_clic = r.cle.clone();
-            self.msg = Some((tr!("{t} ?", t = r.titre), false));
+        let cle = r.cle.clone().unwrap_or(r.titre.clone());
+        if r.confirmer && self.confirm_clic.as_ref() != Some(&cle) {
+            self.confirm_clic = Some(cle);
+            // un espace à accepter : ce qu'il lancerait est dans son sous-titre
+            let t = if matches!(r.action, Action::Espace(_)) { format!("{} · {}", r.titre, r.sous) } else { r.titre };
+            self.msg = Some((tr!("{t} ?", t = t), false));
             return;
         }
         self.confirm_clic = None;
         let a = r.action.clone();
+        self.confirmer_vu(r.confirmer);
         self.executer(r, a);
+        self.confirmer_vu(false);
     }
 
     /// Palette de l'accueil : celle du socle (accent reçu, choisi ou tiré de l'image compris).

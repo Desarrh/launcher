@@ -146,7 +146,17 @@ impl Res {
         self.confirmer = true;
         self
     }
+    /// Porte un texte de l'utilisateur (copie de Clip, champs d'un snippet, texte sélectionné) :
+    /// jamais gardé dans les réglages.
+    pub fn prive(&self) -> bool {
+        self.ico == Ico::Memoire
+            || self.cle.as_deref() == Some(CLE_SELECTION)
+            || matches!(&self.action, Action::Sortie { args, .. } if matches!(args.first().map(String::as_str), Some("--copier" | "--snippet")))
+    }
 }
+
+/// Clé des actions sur le texte sélectionné : jamais apprise, jamais retenue.
+pub const CLE_SELECTION: &str = "sel:";
 
 /// Travail lent demandé par le moteur.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -228,6 +238,9 @@ pub struct Appris {
     pub usage: HashMap<String, (u32, u64)>,
     #[serde(default)]
     pub requetes: HashMap<String, String>,
+    /// Quand chaque requête a servi (à part : les versions d'avant lisent encore `requetes`).
+    #[serde(default)]
+    pub requetes_le: HashMap<String, u64>,
 }
 
 pub fn maintenant() -> u64 {
@@ -243,11 +256,15 @@ impl Appris {
         (n.min(30) as i32) * 6 + recent
     }
     pub fn noter(&mut self, requete: &str, cle: &str) {
+        if cle == CLE_SELECTION {
+            return;
+        }
         let e = self.usage.entry(cle.to_string()).or_insert((0, 0));
         e.0 = e.0.saturating_add(1);
         e.1 = maintenant();
         let q = socle::fuzzy::fold(requete.trim());
         if !q.is_empty() && q.len() <= 24 {
+            self.requetes_le.insert(q.clone(), maintenant());
             self.requetes.insert(q, cle.to_string());
         }
         // Borne : on oublie les moins utiles.
@@ -259,7 +276,13 @@ impl Appris {
             }
         }
         if self.requetes.len() > 1000 {
-            self.requetes.clear();
+            let mut v: Vec<_> = self.requetes.keys().map(|q| (self.requetes_le.get(q).copied().unwrap_or(0), q.clone())).collect();
+            v.sort();
+            for (_, q) in v.iter().take(250) {
+                self.requetes.remove(q);
+            }
+            let r = &self.requetes;
+            self.requetes_le.retain(|q, _| r.contains_key(q));
         }
     }
 }
@@ -364,24 +387,41 @@ pub fn item_res(it: &Item, apps: &Apps) -> Res {
     r
 }
 
-/// Recherche floue dans les apps et jeux (+ commandes), avec repli AZERTY ↔ QWERTY.
-fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i32, Res)> {
-    let mut out: Vec<(i32, Res)> = vec![];
+/// Un mot tapé qui est un mot entier du nom (« obs » → OBS Studio) passe devant un simple début
+/// (Obsidian).
+const MOT_ENTIER: i32 = 450;
+/// Une commande tapée à moitié (« co », « q ») ne passe pas devant une appli.
+const COMMANDE_VAGUE: i32 = 600;
+
+/// Chaque mot de `q` est un mot entier de `nom` (deux lettres au moins).
+fn mots_entiers(nom: &str, q: &str) -> bool {
+    let decoupe = |s: &str| socle::fuzzy::fold(s).split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).map(String::from).collect::<Vec<_>>();
+    let (n, q) = (decoupe(nom), decoupe(q));
+    q.iter().any(|m| m.chars().count() > 1) && q.iter().all(|m| n.contains(m))
+}
+
+/// D'où vient un résultat : une appli ou un jeu dont le nom contient tous les mots tapés passe
+/// même devant un mot clair (« clip studio », « project zomboid »).
+#[derive(Clone, Copy, PartialEq)]
+enum Lien {
+    Nom,
+    Autre,
+}
+
+/// Recherche floue dans les apps et jeux (+ commandes et pages de Windows), avec repli AZERTY ↔ QWERTY.
+fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i32, Res, Lien)> {
+    let mut out: Vec<(i32, Res, Lien)> = vec![];
     let mut vus = std::collections::HashSet::new();
-    let mut une = |q: &str, malus: i32, out: &mut Vec<(i32, Res)>| {
-        for h in cx.index.search(q, limit * 2) {
-            let it = &cx.items[h.index];
-            if seulement.is_some_and(|g| g != it.genre) || !vus.insert(h.index) {
-                continue;
-            }
-            out.push((h.score + cx.appris.bonus(&it.cible) - malus, item_res(it, cx.apps)));
+    for (i, s) in crate::noms::trouver(q, cx.items).into_iter().chain(cx.index.search(q, limit * 2).into_iter().map(|h| (h.index, h.score))) {
+        let it = &cx.items[i];
+        if seulement.is_some_and(|g| g != it.genre) || !vus.insert(i) {
+            continue;
         }
-    };
-    une(q, 0, &mut out);
-    let inv = clavier_inverse(q);
-    if inv != q && out.iter().all(|(s, _)| *s < 1500) {
-        une(&inv, 400, &mut out);
+        let net = s >= crate::noms::SCORE || crate::app::mots_commencent(&it.nom, q);
+        let s = s + if mots_entiers(&it.nom, q) { MOT_ENTIER } else { 0 };
+        out.push((s + cx.appris.bonus(&it.cible), item_res(it, cx.apps), if net { Lien::Nom } else { Lien::Autre }));
     }
+    let inv = clavier_inverse(q);
     if seulement.is_none() {
         for c in commandes(cx.apps) {
             // Le nom français (dans la clé) marche aussi en anglais : les boutons Stream Deck restent valables.
@@ -392,27 +432,36 @@ fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i
             let s = score(q).or_else(|| score(&inv).map(|s| s - 400));
             if let Some(s) = s {
                 let bonus = c.cle.as_deref().map_or(0, |k| cx.appris.bonus(k));
-                out.push((s + bonus + 50, c));
+                let f = socle::fuzzy::fold(q.trim());
+                let clair = f.chars().count() >= 3 && [c.titre.as_str(), fr, en].iter().any(|t| socle::fuzzy::fold(t).starts_with(&f));
+                out.push((s + bonus + if clair { 50 } else { -COMMANDE_VAGUE }, c, Lien::Autre));
             }
         }
+        out.extend(crate::reglages_windows::chercher(q, |c| cx.appris.bonus(c)).into_iter().map(|(s, r)| (s, r, Lien::Autre)));
     }
-    if seulement.is_none() {
-        out.extend(crate::reglages_windows::chercher(q, |c| cx.appris.bonus(c)));
+    // Rien de bon tel quel (« hqdes ») : la même frappe sur l'autre clavier, si elle donne un vrai nom.
+    if inv != q && out.iter().all(|(s, r, _)| *s < 1500 && !r.cle.as_deref().is_some_and(|c| c.starts_with("ms-settings:"))) {
+        for h in cx.index.search(&inv, limit * 2) {
+            let it = &cx.items[h.index];
+            if h.score >= 1600 && seulement.is_none_or(|g| g == it.genre) && vus.insert(h.index) {
+                out.push((h.score + cx.appris.bonus(&it.cible) - 400, item_res(it, cx.apps), Lien::Autre));
+            }
+        }
     }
     out
 }
 
-fn trier(mut v: Vec<(i32, Res)>, q: &str, cx: &Ctx) -> Vec<Res> {
+fn trier<L>(mut v: Vec<(i32, Res, L)>, q: &str, cx: &Ctx) -> Vec<(Res, L)> {
     // Le dernier choix pour exactement cette requête passe devant.
     if let Some(cle) = cx.appris.requetes.get(&socle::fuzzy::fold(q.trim())) {
-        for (s, r) in v.iter_mut() {
+        for (s, r, _) in v.iter_mut() {
             if r.cle.as_deref() == Some(cle) {
                 *s += 10_000;
             }
         }
     }
     v.sort_by(|a, b| b.0.cmp(&a.0));
-    v.into_iter().map(|x| x.1).collect()
+    v.into_iter().map(|x| (x.1, x.2)).collect()
 }
 
 /// Actions sur le texte sélectionné dans l'app au premier plan.
@@ -438,10 +487,41 @@ fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
         let compact = serde_json::to_string(&j).unwrap_or_default();
         v.push(Res::new(Ico::Code, tr!("JSON : compacter et copier"), &court, Action::Copier(compact)));
     }
-    v.push(web(tr!("Traduire en français"), &court, format!("https://translate.google.com/?sl=auto&tl=fr&text={}", url(t))));
-    v.push(web(tr!("Traduire en anglais"), &court, format!("https://translate.google.com/?sl=auto&tl=en&text={}", url(t))));
-    v.push(web(tr!("Chercher sur le web"), &court, format!("https://www.google.com/search?q={}", url(t))));
+    for (titre, u) in [
+        (tr!("Traduire en français"), format!("{EN_LIGNE}translate.google.com/?sl=auto&tl=fr&text={}", url(t))),
+        (tr!("Traduire en anglais"), format!("{EN_LIGNE}translate.google.com/?sl=auto&tl=en&text={}", url(t))),
+        (tr!("Chercher sur le web"), format!("{EN_LIGNE}www.google.com/search?q={}", url(t))),
+    ] {
+        v.push(web(titre, &court, u));
+    }
+    for r in v.iter_mut() {
+        r.cle = Some(CLE_SELECTION.into());
+    }
     v
+}
+
+const EN_LIGNE: &str = "https://";
+
+/// Actions sur la sélection qui répondent à la requête. Celles qui envoient le texte en ligne ne se
+/// proposent qu'à partir de trois lettres du début de leur nom (ou « web »), et derrière une appli
+/// qui répond aussi bien.
+fn selection_pour(sel: &str, q: &str, cx: &Ctx) -> Vec<(i32, Res, Lien)> {
+    let f = socle::fuzzy::fold(q.trim());
+    let demande = |titre: &str| {
+        let premier = f.split(' ').next().unwrap_or("");
+        f == "web" || premier.chars().count() >= 3 && socle::fuzzy::fold(titre).starts_with(premier) && crate::app::mots_commencent(titre, q)
+    };
+    selection(sel, cx)
+        .into_iter()
+        .filter_map(|r| {
+            let envoie = r.ico == Ico::Web && r.titre != tr!("Ouvrir le lien");
+            if envoie && !demande(&r.titre) {
+                return None;
+            }
+            let s = socle::fuzzy::score(&r.titre, q)?;
+            Some((if envoie { s - 500 } else { s }, r, Lien::Autre))
+        })
+        .collect()
 }
 
 /// Résultats pour une requête, et le travail lent à lancer.
@@ -459,6 +539,17 @@ fn asyncs(cx: &Ctx, r: &Req, reqs: &mut Vec<Req>) -> Vec<Res> {
             vec![]
         }
     }
+}
+
+/// Comme `asyncs`, mais en attendant la réponse, celle de la lettre d'avant reste là pour les
+/// lignes qui conviennent encore : sinon la barre se referme et se rouvre à chaque lettre.
+fn asyncs_suivis(cx: &Ctx, r: &Req, q: &str, reqs: &mut Vec<Req>) -> Vec<Res> {
+    let v = asyncs(cx, r, reqs);
+    if !v.is_empty() || cx.asyncs.contains_key(r) {
+        return v;
+    }
+    let meme = std::mem::discriminant(r);
+    cx.asyncs.iter().find(|(k, _)| std::mem::discriminant(*k) == meme).map_or(vec![], |(_, v)| v.iter().filter(|r| socle::fuzzy::score(&r.titre, q).is_some()).cloned().collect())
 }
 
 fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
@@ -514,7 +605,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     {
         let mut v = vec![r];
         if !m.demande() {
-            v.extend(general(q, brut, cx, reqs, true)); // le mot seul ne cache rien
+            v.extend(general(q, brut, cx, reqs, true).into_iter().map(|x| x.0)); // le mot seul ne cache rien
         }
         return v;
     }
@@ -522,8 +613,18 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     // Mots clairs (français et anglais) : même résultat que la lettre ; les résultats normaux restent dessous.
     let mot = mot_cle(&tete, reste, a_espace, cx, reqs);
     if !mot.is_empty() {
-        let mut v = mot;
-        v.extend(general(q, brut, cx, reqs, !matches!(socle::fuzzy::fold(&tete).as_str(), "convertir" | "convert")));
+        let attend = !reqs.is_empty();
+        let t = socle::fuzzy::fold(&tete);
+        let (vides, utiles) = if mot.iter().all(|r| r.action == Action::Rien) { (mot, vec![]) } else { (vec![], mot) };
+        // Une appli qui porte tous les mots tapés d'abord, puis le mot clair, puis le reste. Une
+        // ligne vide (« Aucune ») ne se montre que s'il n'y a rien d'autre.
+        let (mut v, autres): (Vec<_>, Vec<_>) = general(q, brut, cx, reqs, !matches!(t.as_str(), "convertir" | "convert")).into_iter().partition(|x| x.1 == Lien::Nom && a_espace && t != "+");
+        let rien = v.is_empty() && utiles.is_empty() && (attend || autres.is_empty());
+        let mut v: Vec<Res> = v.drain(..).map(|x| x.0).chain(utiles).collect();
+        if rien {
+            v.extend(vides);
+        }
+        v.extend(autres.into_iter().map(|x| x.0));
         return v;
     }
 
@@ -541,18 +642,18 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
             if reste.chars().count() < 2 {
                 return vec![Res::new(Ico::Memoire, "Clip", "", Action::Rien)];
             }
-            let v = asyncs(cx, &Req::Memoire(reste.to_string()), reqs);
+            let v = asyncs_suivis(cx, &Req::Memoire(reste.to_string()), reste, reqs);
             return if v.is_empty() && !reqs.is_empty() { vec![Res::new(Ico::Memoire, tr!("Clip…"), reste, Action::Rien)] } else { v };
         }
-        "t" if cx.apps.taches_cli => return taches(reste, cx, reqs),
-        "n" if cx.apps.penombre_cli => return penombre(reste, cx, reqs),
+        "t" if a_espace && cx.apps.taches_cli => return taches(reste, cx, reqs),
+        "n" if a_espace && cx.apps.penombre_cli => return penombre(reste, cx, reqs),
         "f" if a_espace => return fenetres(reste, cx, reqs),
         "k" if a_espace => return tuer(reste, cx, reqs),
         "p" if a_espace => {
-            return trier(chercher(reste, cx, Some(Genre::Jeu), 8), reste, cx);
+            return trier(chercher(reste, cx, Some(Genre::Jeu), 8), reste, cx).into_iter().map(|x| x.0).collect();
         }
-        "d" => return dev(reste, cx),
-        "c" if cx.apps.claude.is_some() => {
+        "d" if a_espace => return dev(reste, cx),
+        "c" if a_espace && cx.apps.claude.is_some() => {
             let v = asyncs(cx, &Req::Claude, reqs);
             if reste.is_empty() {
                 return v.into_iter().take(12).collect();
@@ -567,11 +668,13 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
                 return v;
             }
         }
-        "sortie" | "output" | "audio" => {
+        "sortie" | "output" | "audio" if a_espace => {
             let v = asyncs(cx, &Req::Sorties, reqs);
             let mut s: Vec<(i32, Res)> = v.into_iter().filter_map(|r| if reste.is_empty() { Some((0, r)) } else { socle::fuzzy::score(&r.titre, reste).map(|s| (s, r)) }).collect();
             s.sort_by(|a, b| b.0.cmp(&a.0));
-            return s.into_iter().map(|x| x.1).collect();
+            let mut v: Vec<Res> = s.into_iter().map(|x| x.1).collect();
+            v.extend(general(q, brut, cx, reqs, false).into_iter().map(|x| x.0));
+            return v;
         }
         _ => {}
     }
@@ -579,8 +682,12 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         return asyncs(cx, &Req::Ram, reqs);
     }
     if matches!(tete.as_str(), "bilan" | "recap") && reste.is_empty() && cx.apps.bilan_resume {
-        let v = asyncs(cx, &Req::Bilan, reqs);
-        return if v.is_empty() { vec![Res::new(Ico::Jauge, tr!("Recap…"), "", Action::Rien)] } else { v };
+        let mut v = asyncs(cx, &Req::Bilan, reqs);
+        if v.is_empty() {
+            v.push(Res::new(Ico::Jauge, tr!("Recap…"), "", Action::Rien));
+        }
+        v.extend(general(q, brut, cx, reqs, false).into_iter().map(|x| x.0)); // l'appli Recap elle-même
+        return v;
     }
 
     // Snippets ;nom (ceux de Clip d'abord, puis ceux de Launcher)
@@ -593,25 +700,26 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         return port(p);
     }
 
-    general(q, brut, cx, reqs, true)
+    general(q, brut, cx, reqs, true).into_iter().map(|x| x.0).collect()
 }
 
-/// Le cas ordinaire : calcul, texte sélectionné, apps, jeux, commandes, puis fichiers (en fond).
-fn general(q: &str, brut: &str, cx: &Ctx, reqs: &mut Vec<Req>, fichiers: bool) -> Vec<Res> {
+/// Le cas ordinaire : calcul, puis apps, jeux, commandes et texte sélectionné ensemble, puis
+/// fichiers (en fond).
+fn general(q: &str, brut: &str, cx: &Ctx, reqs: &mut Vec<Req>, fichiers: bool) -> Vec<(Res, Lien)> {
     let mut v = vec![];
     if let Some(c) = calc::eval(q, cx.taux) {
         let mut r = Res::new(Ico::Calc, c.display.clone(), "", Action::Copier(c.copy.clone()));
         r.couleur = c.color;
-        v.push(r);
+        v.push((r, Lien::Autre));
     }
+    let mut tout = chercher(q, cx, None, 8);
     if let Some(s) = cx.sel {
-        let sel: Vec<(i32, Res)> = selection(s, cx).into_iter().filter_map(|r| socle::fuzzy::score(&r.titre, q).map(|s| (s + 100, r))).collect();
-        v.extend(trier(sel, q, cx));
+        tout.extend(selection_pour(s, q, cx));
     }
-    v.extend(trier(chercher(q, cx, None, 8), q, cx).into_iter().take(8));
+    v.extend(trier(tout, q, cx).into_iter().take(8));
     // Fichiers et dossiers : en fond, après le reste.
     if fichiers && q.chars().count() >= 2 {
-        v.extend(asyncs(cx, &Req::Fichiers(brut.trim().to_string()), reqs));
+        v.extend(asyncs_suivis(cx, &Req::Fichiers(brut.trim().to_string()), q, reqs).into_iter().map(|r| (r, Lien::Autre)));
     }
     v
 }
@@ -701,16 +809,28 @@ fn ligne_espace(mut r: Res) -> Res {
 }
 
 /// « Ouvrir X » : avec la commande du serveur en clair, et deux Entrée, tant qu'elle n'est pas acceptée.
-fn ligne_ouvrir(e: &Espace, cx: &Ctx) -> Res {
-    let a_accepter = e.serveur.as_ref().filter(|s| !s.approuve);
-    let sous = match a_accepter {
+pub fn ligne_ouvrir(e: &Espace, apps: &Apps) -> Res {
+    let serveur = e.serveur.as_ref().filter(|s| !s.approuve);
+    let programmes = || e.programmes().iter().map(|p| crate::espace::nom_court(p)).collect::<Vec<_>>().join(", ");
+    let sous = match serveur {
         Some(s) => tr!("« {c} » · à accepter", c = s.ligne),
+        None if e.a_accepter && !e.fenetres.is_empty() => tr!("{p} · à accepter", p = programmes()),
         None => tr!("{n} fenêtre(s) · {u} adresse(s)", n = e.fenetres.len(), u = e.urls.len()),
     };
     let mut r = Res::new(Ico::Code, tr!("Ouvrir « {n} »", n = e.nom), sous, Action::Espace(CmdEspace::Ouvrir(e.nom.clone()))).cle(format!("espace:{}", e.nom));
-    r.confirmer = a_accepter.is_some();
-    r.alt = Some(Action::Espace(if cx.apps.vigie_pause && e.projet.is_some() { CmdEspace::Pause(e.nom.clone()) } else { CmdEspace::Fermer(e.nom.clone()) }));
+    r.confirmer = e.a_accepter || serveur.is_some();
+    r.alt = Some(Action::Espace(if apps.vigie_pause && e.projet.is_some() { CmdEspace::Pause(e.nom.clone()) } else { CmdEspace::Fermer(e.nom.clone()) }));
     ligne_espace(r)
+}
+
+/// « Ouvrir X » d'un espace reçu et pas encore accepté : dessous, le chemin entier de chaque
+/// programme qu'il lancerait.
+fn lignes_ouvrir(e: &Espace, cx: &Ctx) -> Vec<Res> {
+    let mut v = vec![ligne_ouvrir(e, cx.apps)];
+    if e.a_accepter {
+        v.extend(e.programmes().into_iter().map(|p| ligne_espace(Res::new(Ico::App, crate::espace::nom_court(&p), p, Action::Rien))));
+    }
+    v
 }
 
 fn ligne_fermer(e: &Espace, cx: &Ctx, seulement_fenetres: bool) -> Vec<Res> {
@@ -732,7 +852,7 @@ fn espaces(mot: &str, reste: &str, cx: &Ctx) -> Vec<Res> {
     };
     match mot {
         "ouvrir" | "open" => {
-            if q.is_empty() { vec![] } else { trouve(q).into_iter().map(|e| ligne_ouvrir(e, cx)).collect() }
+            if q.is_empty() { vec![] } else { trouve(q).into_iter().flat_map(|e| lignes_ouvrir(e, cx)).collect() }
         }
         "fermer" | "close" => {
             let bas = q.to_lowercase();
@@ -752,7 +872,7 @@ fn espaces(mot: &str, reste: &str, cx: &Ctx) -> Vec<Res> {
                 "nouveau" | "new" | "enregistrer" | "save" => vec![nouveau()],
                 _ if q.is_empty() => {
                     let mut v = vec![nouveau()];
-                    v.extend(cx.espaces.iter().take(8).map(|e| ligne_ouvrir(e, cx)));
+                    v.extend(cx.espaces.iter().take(8).map(|e| ligne_ouvrir(e, cx.apps)));
                     if cx.apps.ultimate.is_some() || cx.apps.control_scene || cx.apps.vigie.is_some() {
                         v.push(jeu(None));
                         v.push(travail(None));
@@ -760,7 +880,7 @@ fn espaces(mot: &str, reste: &str, cx: &Ctx) -> Vec<Res> {
                     v
                 }
                 _ => {
-                    let mut v: Vec<Res> = trouve(q).into_iter().map(|e| ligne_ouvrir(e, cx)).collect();
+                    let mut v: Vec<Res> = trouve(q).into_iter().flat_map(|e| lignes_ouvrir(e, cx)).collect();
                     if v.is_empty() {
                         v.push(nouveau());
                     }
@@ -1086,7 +1206,7 @@ fn taches(reste: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         r.alt = Some(Action::Ouvrir { cible: e.clone(), args: None, dossier: None });
         v.push(r);
     }
-    let liste = asyncs(cx, &Req::TachesLister((!reste.is_empty()).then(|| reste.to_string())), reqs);
+    let liste = asyncs_suivis(cx, &Req::TachesLister((!reste.is_empty()).then(|| reste.to_string())), reste, reqs);
     if reste.is_empty() && liste.is_empty() && reqs.is_empty() {
         v.push(Res::new(Ico::Tache, tr!("Aucune tâche"), "", Action::Rien));
     }
@@ -1190,7 +1310,7 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
         }
         a.push(Res::new(Ico::Dossier, tr!("Dossier"), ps.clone(), Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }));
         match cx.espaces.iter().find(|e| e.projet.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(&ps))) {
-            Some(e) => a.push(ligne_ouvrir(e, cx)),
+            Some(e) => a.push(ligne_ouvrir(e, cx.apps)),
             None => a.push(Res::new(Ico::Fichier, tr!("Enregistrer l'espace"), "", Action::Espace(CmdEspace::Nouveau(Some(ps.clone()))))),
         }
         if let Some(u) = crate::sources::github(p) {
@@ -1202,7 +1322,10 @@ fn dev(reste: &str, cx: &Ctx) -> Vec<Res> {
         }
     }
     if v.is_empty() {
-        v.push(Res::new(Ico::Code, tr!("Aucun"), crate::sources::racine_dev().to_string_lossy(), Action::Rien));
+        v.push(match crate::sources::dossier_projets() {
+            Some(d) => Res::new(Ico::Code, tr!("Aucun"), d.to_string_lossy(), Action::Rien),
+            None => Res::new(Ico::Dossier, tr!("Choisir le dossier des projets"), "", Action::Sys(Sys::Apparence("apparence.ouvrir".into()))),
+        });
     }
     v
 }
@@ -1352,7 +1475,7 @@ mod tests {
         let (r, _) = requete("t beurre", &cx(&m, None));
         assert_eq!(r[0].titre, "Ajouter : beurre");
         assert_eq!(r[0].sous, "courses · demain 18:00 · ★");
-        let (_, reqs) = requete("t", &cx(&m, None));
+        let (_, reqs) = requete("t ", &cx(&m, None));
         assert_eq!(reqs, vec![Req::TachesLister(None)]);
     }
 
@@ -1372,7 +1495,7 @@ mod tests {
         assert_eq!(r[0].action, sortie(&["--niveau", "+5"]));
         let (r, _) = requete("n urgence", &cx(&m, None));
         assert_eq!(r[0].action, sortie(&["--urgence"]));
-        let (r, reqs) = requete("n", &cx(&m, None));
+        let (r, reqs) = requete("n ", &cx(&m, None));
         assert_eq!(reqs, vec![Req::PenombreEtat]);
         assert_eq!(r.len(), 8);
     }
@@ -1423,6 +1546,107 @@ mod tests {
         assert_eq!(noms(&o(Ico::Web, "https://exemple.fr"), &apps), ["Ouvrir", "Copier l'adresse", "Épingler"]);
         assert!(noms(&Res::new(Ico::App, "X", "", Action::Rien), &apps).is_empty());
         assert!(actions_de(&commandes(&apps)[1], &apps, false)[0].confirmer, "la veille demande toujours confirmation");
+    }
+
+    #[test]
+    fn une_lettre_seule_cherche_une_appli() {
+        let mut m = monde_suite();
+        for n in ["Terminal", "Notes", "Discord", "Audio Switcher"] {
+            m.items.push(Item { genre: Genre::App, nom: n.into(), cible: format!("C:\\x\\{n}.lnk"), detail: String::new(), img: None, id: None });
+        }
+        m.index = socle::fuzzy::Index::from_iter(m.items.iter().map(|i| i.nom.as_str()));
+        for (q, n) in [("t", "Terminal"), ("n", "Notes"), ("d", "Discord"), ("audio", "Audio Switcher")] {
+            let (r, reqs) = requete(q, &cx(&m, None));
+            assert_eq!(r[0].titre, n);
+            assert!(reqs.iter().all(|r| matches!(r, Req::Fichiers(_))), "{q} : aucun programme lancé pour une lettre");
+        }
+        // avec l'espace : le préfixe, comme avant ; « audio » ne cache plus l'appli
+        assert!(requete("d lanc", &cx(&m, None)).0[0].titre.starts_with("lanceur"));
+        let (r, reqs) = requete("audio s", &cx(&m, None));
+        assert!(reqs.contains(&Req::Sorties) && r[0].titre == "Audio Switcher");
+    }
+
+    #[test]
+    fn texte_selectionne_jamais_envoye_sans_le_vouloir() {
+        let mut m = monde();
+        let sel = "mot de passe du serveur";
+        let liste = |m: &Monde, q: &str| requete(q, &Ctx { sel: Some(sel), ..cx(m, None) }).0;
+        let envoie = |r: &Res| matches!(&r.action, Action::Ouvrir { cible, .. } if cible.starts_with("https://"));
+        for q in ["c", "ch", "tr", "we", "su", "sur"] {
+            assert!(liste(&m, q).iter().all(|r| !envoie(r)), "{q}");
+        }
+        assert_eq!(liste(&m, "ch")[0].titre, "Google Chrome");
+        // le nom de l'action tapé : elle est là, la première
+        assert_eq!(liste(&m, "cherch")[0].titre, "Chercher sur le web");
+        assert_eq!(liste(&m, "traduire en a")[0].titre, "Traduire en anglais");
+        // une appli qui commence pareil, ou un choix déjà appris, passe devant
+        m.items.push(Item { genre: Genre::App, nom: "Cherry Studio".into(), cible: "C:\\x\\Cherry.lnk".into(), detail: String::new(), img: None, id: None });
+        m.index = socle::fuzzy::Index::from_iter(m.items.iter().map(|i| i.nom.as_str()));
+        assert_eq!(liste(&m, "cher")[0].titre, "Cherry Studio");
+        m.appris.noter("traduire", "C:\\x\\Chrome.lnk");
+        // jamais appris, jamais gardé
+        let r = &liste(&m, "")[0];
+        assert!(r.prive());
+        m.appris.noter("x", r.cle.as_deref().unwrap());
+        assert!(!m.appris.requetes.contains_key("x"));
+    }
+
+    #[test]
+    fn un_mot_clair_ne_passe_pas_devant_une_vraie_reponse() {
+        let mut m = monde_suite();
+        for n in ["Gestionnaire des tâches", "Terminal"] {
+            m.items.push(Item { genre: Genre::App, nom: n.into(), cible: format!("C:\\x\\{n}.lnk"), detail: String::new(), img: None, id: None });
+        }
+        m.index = socle::fuzzy::Index::from_iter(m.items.iter().map(|i| i.nom.as_str()));
+        m.asyncs.insert(Req::Fenetres, vec![]);
+        let premier = |m: &Monde, q: &str| requete(q, &cx(m, None)).0[0].titre.clone();
+        assert_eq!(premier(&m, "clip studio"), "Clip Studio");
+        assert_eq!(premier(&m, "task manager"), "Gestionnaire des tâches");
+        assert_eq!(premier(&m, "windows terminal"), "Terminal");
+        assert!(premier(&m, "windows update").contains("Windows Update"));
+        // rien d'autre à montrer : la ligne vide dit pourquoi
+        assert_eq!(premier(&m, "windows zzzz"), "Aucune");
+        // l'ajout d'une tâche reste ce qu'on demande avec « + »
+        assert_eq!(premier(&m, "+ clip studio"), "Ajouter : clip studio");
+    }
+
+    #[test]
+    fn les_fichiers_restent_en_attendant_les_nouveaux() {
+        let mut m = monde();
+        let f = |n: &str| Res::new(Ico::Fichier, n, "D:\\", Action::Ouvrir { cible: format!("D:\\{n}"), args: None, dossier: None }).cle(format!("D:\\{n}"));
+        m.asyncs.insert(Req::Fichiers("rapp".into()), vec![f("rapport.pdf"), f("rappel.txt")]);
+        let (r, reqs) = requete("rapport", &cx(&m, None));
+        assert_eq!(reqs, vec![Req::Fichiers("rapport".into())]);
+        assert_eq!(r.iter().map(|x| x.titre.as_str()).collect::<Vec<_>>(), ["rapport.pdf"], "ce qui convient encore reste, le reste part");
+        m.asyncs.insert(Req::Fichiers("rapport".into()), vec![]);
+        assert!(requete("rapport", &cx(&m, None)).0.is_empty(), "réponse vide : plus rien d'ancien");
+    }
+
+    #[test]
+    fn mille_et_un_choix_gardent_les_recents() {
+        let mut a = Appris::default();
+        for i in 0..1000 {
+            a.noter(&format!("q{i}"), "k");
+            a.requetes_le.insert(format!("q{i}"), 1000 + i);
+        }
+        a.noter("q1000", "k");
+        assert_eq!(a.requetes.len(), 751);
+        assert!(a.requetes.contains_key("q1000") && a.requetes.contains_key("q999") && !a.requetes.contains_key("q0"));
+        assert_eq!(a.requetes_le.len(), a.requetes.len());
+    }
+
+    #[test]
+    fn un_espace_recu_montre_ce_qu_il_lancerait() {
+        let mut m = monde_suite();
+        m.espaces = crate::espace::importer(r#"{"nom":"equipe","fenetres":[{"exe":"\\\\serveur\\partage\\outil.exe"}]}"#).unwrap();
+        for q in ["ouvrir equipe", "espace equipe"] {
+            let (r, _) = requete(q, &cx(&m, None));
+            assert!(r[0].confirmer && r[0].sous.contains("outil"), "{}", r[0].sous);
+            assert_eq!((r[1].sous.as_str(), &r[1].action), (r"\\serveur\partage\outil.exe", &Action::Rien));
+        }
+        m.espaces[0].a_accepter = false;
+        let (r, _) = requete("ouvrir equipe", &cx(&m, None));
+        assert!(!r[0].confirmer && r.len() == 1);
     }
 
     #[test]
@@ -1619,6 +1843,7 @@ mod tests {
             fenetres: vec![],
             urls: vec![],
             serveur: Some(crate::espace::Serveur { ligne: "npm run dev".into(), port: Some(3000), approuve }),
+            a_accepter: false,
         }
     }
 

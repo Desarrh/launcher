@@ -8,11 +8,15 @@ mod demenagement;
 mod espace;
 mod fenetres;
 mod capture;
+#[cfg(test)]
+mod classement;
 mod fond;
 mod icones;
 mod integr;
 mod moteur;
+mod lecture;
 mod mots;
+mod noms;
 mod reglages_windows;
 #[cfg(feature = "capture")]
 mod script;
@@ -189,6 +193,7 @@ impl Runner {
         let ecran = position(&gfx.window, zoom);
         if let Some(e) = ecran {
             app.vitre = app::Vitre { ox: e.barre.x - e.origine.x, oy: e.barre.y - e.origine.y, mw: e.taille.width, mh: e.taille.height };
+            app.ppp = echelle(&gfx.window, zoom) as f32;
             self.ecran = Some(e);
             // le bureau derrière la fenêtre de la barre (taille maximale), pris fenêtre cachée ;
             // l'écran entier suit sur un thread (accueil)
@@ -696,8 +701,12 @@ fn main() {
         let mut s = app::Settings::load();
         app::langue(&s.langue);
         let d = app::charger(false);
-        let r = app::App::action_directe(&d, &mut s, &q);
-        let _ = socle::settings::save(app::ecriture(), &s);
+        let mut retenu = app::Retenu::default();
+        let r = app::App::action_directe(&d, &s, &q, &mut retenu);
+        retenu.dans(&mut s);
+        if !s.lecture.gele {
+            let _ = socle::settings::save(app::ecriture(), &s);
+        }
         match r {
             Ok(m) => {
                 if let Some(m) = m {

@@ -29,9 +29,24 @@ pub struct Item {
 /// Dossier virtuel de Windows où chaque appli s'ouvre par son identifiant.
 pub const DOSSIER_APPLIS: &str = "shell:AppsFolder\\";
 
-/// Dossier des projets de dev : celui qui contient les applis, où qu'il soit.
-pub fn racine_dev() -> PathBuf {
-    std::env::var_os("LANCEUR_DEV").map(PathBuf::from).or_else(socle::voisines::racine).unwrap_or_else(|| PathBuf::from("C:\\Dev"))
+/// Dossier qui contient les applis, quand Launcher tourne depuis lui (`<racine>\\lanceur\\dist`).
+pub fn racine_dev() -> Option<PathBuf> {
+    std::env::var_os("LANCEUR_DEV").map(PathBuf::from).or_else(socle::voisines::racine)
+}
+
+static PROJETS: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Dossier des projets choisi dans les réglages (vide : automatique).
+pub fn choisir_projets(d: &str) {
+    if let Ok(mut p) = PROJETS.lock() {
+        *p = Some(d.trim().trim_matches('"')).filter(|d| !d.is_empty()).map(PathBuf::from);
+    }
+}
+
+/// Dossier des projets : celui des réglages, sinon celui des applis. `None` : à choisir (jamais un
+/// dossier deviné, il montrerait n'importe quoi).
+pub fn dossier_projets() -> Option<PathBuf> {
+    PROJETS.lock().ok().and_then(|p| p.clone()).or_else(racine_dev)
 }
 
 fn env(k: &str) -> Option<PathBuf> {
@@ -58,6 +73,27 @@ pub fn items(store: bool) -> Vec<Item> {
     v
 }
 
+/// Raccourci `.url` du menu Démarrer à proposer : pas les jeux Steam et Epic (déjà lus à la source),
+/// ni le site web qu'un programme pose dans son dossier.
+fn adresse_utile(url: &str, depth: u32) -> bool {
+    let u = url.lines().find_map(|l| l.trim().strip_prefix("URL=")).unwrap_or("").to_ascii_lowercase();
+    match u.split_once(':') {
+        Some(("steam" | "com.epicgames.launcher" | "file" | "javascript", _)) | None => false,
+        Some(("http" | "https", _)) => depth == 0,
+        Some(_) => true,
+    }
+}
+
+/// Désinstalleur, notice, aide d'un programme : des mots entiers (« Tomb Raider », « HelpNDoc » et
+/// « Aide-mémoire » n'en sont pas).
+fn accessoire(nom: &str) -> bool {
+    let n = socle::fuzzy::fold(nom);
+    let mots: Vec<&str> = n.split(|c: char| !c.is_alphanumeric()).filter(|m| !m.is_empty()).collect();
+    mots.iter().any(|m| ["uninstall", "uninstaller", "desinstaller", "desinstallation", "readme", "lisez"].contains(m))
+        || matches!(mots.last(), Some(&"help" | &"aide"))
+        || n.starts_with("aide de ") || n.starts_with("aide d'") || n.starts_with("aide sur ")
+}
+
 fn menu_demarrer(d: &Path, depth: u32, v: &mut Vec<Item>) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     for e in rd.flatten() {
@@ -69,13 +105,13 @@ fn menu_demarrer(d: &Path, depth: u32, v: &mut Vec<Item>) {
             continue;
         }
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        // Les .url du menu Démarrer sont des raccourcis de jeux Steam/Epic, déjà lus à la source.
-        if ext != "lnk" {
-            continue;
-        }
+        let garde = match ext.as_str() {
+            "lnk" | "appref-ms" => true,
+            "url" => std::fs::read_to_string(&p).is_ok_and(|t| adresse_utile(&t, depth)),
+            _ => false,
+        };
         let nom = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-        let l = nom.to_lowercase();
-        if nom.is_empty() || ["uninstall", "désinstaller", "desinstaller", "readme", "lisez", "help", "aide"].iter().any(|m| l.contains(m)) {
+        if !garde || nom.is_empty() || accessoire(&nom) {
             continue;
         }
         let dossier = p.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("").to_string();
@@ -104,7 +140,8 @@ fn doublon_renomme(dist: &Path, nom: &str) -> bool {
 
 /// Apps Rust de l'utilisateur : `<racine>\*\dist\*.exe` (sans les anciennes versions), plus Ultimate.
 fn maison(v: &mut Vec<Item>) {
-    let Ok(rd) = std::fs::read_dir(racine_dev()) else { return };
+    let Some(racine) = racine_dev() else { return };
+    let Ok(rd) = std::fs::read_dir(&racine) else { return };
     for e in rd.flatten() {
         let dist = e.path().join("dist");
         let Ok(rd) = std::fs::read_dir(&dist) else { continue };
@@ -119,7 +156,7 @@ fn maison(v: &mut Vec<Item>) {
             v.push(Item { genre: Genre::Maison, nom, img: Some(format!("p:{cible}")), cible, detail: "".into(), id: None });
         }
     }
-    let ult = racine_dev().join("Launcher\\src-tauri\\target\\release\\Ultimate.exe");
+    let ult = racine.join("Launcher\\src-tauri\\target\\release\\Ultimate.exe");
     if ult.is_file() {
         let cible = ult.to_string_lossy().into_owned();
         v.push(Item { genre: Genre::Maison, nom: "Ultimate".into(), img: Some(format!("p:{cible}")), cible, detail: "".into(), id: None });
@@ -244,9 +281,9 @@ fn epic(v: &mut Vec<Item>) {
     }
 }
 
-/// Projets de dev : sous-dossiers de `racine_dev` (sans les dossiers cachés).
+/// Projets de dev : sous-dossiers de `dossier_projets` (sans les dossiers cachés).
 pub fn projets() -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(racine_dev()) else { return vec![] };
+    let Some(Ok(rd)) = dossier_projets().map(std::fs::read_dir) else { return vec![] };
     let mut v: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
     v.sort();
     v
@@ -387,7 +424,7 @@ pub fn parcourir() -> Fichiers {
             racines.push(u.join(d));
         }
     }
-    racines.push(racine_dev());
+    racines.extend(dossier_projets());
     for r in racines.into_iter().filter(|r| r.is_dir()) {
         let id = out.push(&r.to_string_lossy(), u32::MAX, true);
         marcher(&r, id, 0, &mut out);
@@ -444,6 +481,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn menu_demarrer_sans_les_accessoires() {
+        let d = tmp("menu");
+        std::fs::create_dir_all(d.join("Un programme")).unwrap();
+        for n in ["Tomb Raider.lnk", "Raider.IO.lnk", "HelpNDoc.lnk", "Aide-mémoire.lnk", "GitHub.appref-ms", "Uninstall Truc.lnk", "Désinstaller Truc.lnk", "Truc Help.lnk", "Aide de Truc.lnk", "Lisez-moi.lnk", "notes.txt"] {
+            std::fs::write(d.join(n), b"").unwrap();
+        }
+        for (n, u) in [("Mon site.url", "https://exemple.fr"), ("Jeu Uplay.url", "uplay://launch/1/0"), ("Portal.url", "steam://rungameid/400"), ("Un programme\\Site du programme.url", "https://exemple.org")] {
+            std::fs::write(d.join(n), format!("[InternetShortcut]\r\nURL={u}\r\n")).unwrap();
+        }
+        let mut v = vec![];
+        menu_demarrer(&d, 0, &mut v);
+        let mut noms: Vec<&str> = v.iter().map(|i| i.nom.as_str()).collect();
+        noms.sort();
+        assert_eq!(noms, ["Aide-mémoire", "GitHub", "HelpNDoc", "Jeu Uplay", "Mon site", "Raider.IO", "Tomb Raider"]);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

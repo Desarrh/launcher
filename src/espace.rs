@@ -92,6 +92,23 @@ pub struct Espace {
     pub urls: Vec<String>,
     #[serde(default)]
     pub serveur: Option<Serveur>,
+    /// Reçu par un fichier et pas encore accepté : rien n'est lancé avant que l'utilisateur ait vu
+    /// les programmes et dit oui. Absent des espaces déjà enregistrés : ils restent acceptés.
+    #[serde(default)]
+    pub a_accepter: bool,
+}
+
+impl Espace {
+    /// Programmes que l'ouverture peut lancer (chemins entiers, sans doublon).
+    pub fn programmes(&self) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        for f in &self.fenetres {
+            if !v.iter().any(|x| x.eq_ignore_ascii_case(&f.exe)) {
+                v.push(f.exe.clone());
+            }
+        }
+        v
+    }
 }
 
 /// Ce que le système sait faire pour un espace. Réel : `fenetres.rs`. Faux : les tests.
@@ -166,6 +183,12 @@ fn nom_exe(exe: &str) -> String {
     exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_lowercase()
 }
 
+/// Nom d'un programme pour l'affichage (sans dossier ni `.exe`).
+pub fn nom_court(exe: &str) -> String {
+    let n = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    n.strip_suffix(".exe").or(n.strip_suffix(".EXE")).unwrap_or(n).to_string()
+}
+
 fn dernier(dossier: &str) -> String {
     dossier.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(dossier).to_string()
 }
@@ -218,14 +241,21 @@ pub fn url_valide(u: &str) -> bool {
 // Reconnaître et placer les fenêtres
 // ---------------------------------------------------------------------------------------------
 
+/// `mot` est dans `titre` en entier : le projet « tube » n'est ni dans « YouTube » ni dans « tube-v2 ».
+fn porte_le_mot(titre: &str, mot: &str) -> bool {
+    let (t, m) = (titre.to_lowercase(), mot.trim().to_lowercase());
+    let colle = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    !m.is_empty() && t.match_indices(&m).any(|(i, _)| !colle(t[..i].chars().next_back()) && !colle(t[i + m.len()..].chars().next()))
+}
+
 /// Cette fenêtre fait-elle partie de l'espace ? Règle stricte (sert aussi à fermer) : même programme
-/// et, soit la clé dans le titre, soit le titre exact enregistré. Sans l'un ni l'autre : jamais.
+/// et, soit la clé en un mot entier du titre, soit le titre exact enregistré. Sans l'un ni l'autre : jamais.
 pub fn membre(f: &Fen, w: &Fenetre) -> bool {
     if nom_exe(&f.exe) != nom_exe(&w.exe) {
         return false;
     }
     if let Some(c) = &f.cle {
-        return w.titre.to_lowercase().contains(&c.to_lowercase());
+        return porte_le_mot(&w.titre, c);
     }
     f.titre.as_deref() == Some(w.titre.as_str())
 }
@@ -281,7 +311,7 @@ pub fn retenir_positions(e: &Espace, ws: &[Fenetre], ecrans: &[Ecran]) -> Espace
 /// Fenêtres ouvertes à enregistrer : une `Fen` par fenêtre cochée. `projet` : dossier du projet, dont le
 /// nom devient la clé de reconnaissance quand le titre le contient.
 pub fn fen_de(w: &Fenetre, projet: Option<&str>, ecrans: &[Ecran]) -> Fen {
-    let cle = projet.map(dernier).filter(|n| !n.is_empty() && w.titre.to_lowercase().contains(&n.to_lowercase()));
+    let cle = projet.map(dernier).filter(|n| porte_le_mot(&w.titre, n));
     Fen {
         exe: w.exe.clone(),
         dossier: projet.map(String::from),
@@ -314,9 +344,14 @@ fn nom_fen(f: &Fen) -> String {
 }
 
 /// Ouvre l'espace : réutilise ce qui tourne déjà, attend chaque fenêtre, la place. Une étape qui échoue
-/// n'arrête pas les autres. `serveur_ok` : l'utilisateur a vu la commande du serveur et l'accepte.
+/// n'arrête pas les autres. `serveur_ok` : l'utilisateur a vu la commande du serveur (et les
+/// programmes d'un espace reçu) et l'accepte.
 pub fn ouvrir(e: &Espace, sys: &dyn Systeme, o: &Outils, serveur_ok: bool) -> Bilan {
     let mut b = Bilan::default();
+    if e.a_accepter && !serveur_ok {
+        b.ko(tr!("espace"), tr!("pas encore accepté : « ouvrir {n} »", n = e.nom));
+        return b;
+    }
     if let (Some(l), true, Some(d)) = (&o.lookout, o.pause, &e.projet) {
         match sys.cli(l, &["--reveil-projet", d]) {
             Ok((0, _)) => b.ok(tr!("réveil"), tr!("fait")),
@@ -574,8 +609,9 @@ pub fn executer(cmd: &crate::moteur::CmdEspace, e: Option<Espace>, o: &Outils, m
     let fin = |titre: &str, b: Bilan| Resultat { message: b.resume(titre), erreur: b.echecs() > 0, ..Default::default() };
     match (cmd, e) {
         (C::Ouvrir(_), Some(mut e)) => {
-            let ok = serveur_ok || e.serveur.as_ref().is_none_or(|s| s.approuve);
+            let ok = serveur_ok || !e.a_accepter && e.serveur.as_ref().is_none_or(|s| s.approuve);
             let b = ouvrir(&e, sys, o, ok);
+            e.a_accepter &= !serveur_ok;
             if let Some(s) = e.serveur.as_mut() {
                 s.approuve |= serveur_ok;
             }
@@ -609,7 +645,8 @@ pub fn executer(cmd: &crate::moteur::CmdEspace, e: Option<Espace>, o: &Outils, m
 // Importer
 // ---------------------------------------------------------------------------------------------
 
-/// Un fichier d'espace reçu d'ailleurs : rien n'est exécuté sans accord, la commande du serveur redevient « à accepter ».
+/// Un fichier d'espace reçu d'ailleurs : rien n'est exécuté sans accord, les programmes et la
+/// commande du serveur redeviennent « à accepter ».
 pub fn importer(json: &str) -> Result<Vec<Espace>, String> {
     let mut v: Vec<Espace> = match serde_json::from_str::<Vec<Espace>>(json) {
         Ok(v) => v,
@@ -619,10 +656,25 @@ pub fn importer(json: &str) -> Result<Vec<Espace>, String> {
         if let Some(s) = e.serveur.as_mut() {
             s.approuve = false;
         }
+        e.a_accepter = true;
         e.urls.retain(|u| url_valide(u));
     }
     v.retain(|e| !e.nom.trim().is_empty());
     Ok(v)
+}
+
+/// Ajoute les espaces reçus sans jamais toucher à ceux qui sont là : même nom, il devient
+/// « atelier 2 ». Renvoie les noms donnés.
+pub fn ajouter(la: &mut Vec<Espace>, recus: Vec<Espace>) -> Vec<String> {
+    let mut noms = vec![];
+    for mut e in recus {
+        let base = e.nom.trim().to_string();
+        let pris = |n: &str, la: &[Espace]| la.iter().any(|x| x.nom.to_lowercase() == n.to_lowercase());
+        e.nom = if pris(&base, la) { (2..).map(|k| format!("{base} {k}")).find(|n| !pris(n, la)).unwrap_or(base) } else { base };
+        noms.push(e.nom.clone());
+        la.push(e);
+    }
+    noms
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -659,8 +711,8 @@ impl Assistant {
     /// Fenêtres ouvertes (hors Launcher), celles du projet déjà cochées.
     pub fn nouveau(mut ws: Vec<Fenetre>, ecrans: Vec<Ecran>, projet: Option<String>, moi: u32) -> Assistant {
         ws.retain(|w| w.pid != moi && !w.titre.trim().is_empty());
-        let cle = projet.as_deref().map(|p| dernier(p).to_lowercase());
-        let coche = |w: &Fenetre| cle.as_ref().is_some_and(|c| !c.is_empty() && w.titre.to_lowercase().contains(c));
+        let cle = projet.as_deref().map(dernier);
+        let coche = |w: &Fenetre| cle.as_ref().is_some_and(|c| porte_le_mot(&w.titre, c));
         ws.sort_by_key(|w| !coche(w));
         let fenetres = ws.into_iter().map(|w| { let c = coche(&w); (w, c) }).collect();
         Assistant { projet, etape: EtapeAssistant::Fenetres, fenetres, ecrans, urls: vec![], serveur: None }
@@ -735,7 +787,7 @@ impl Assistant {
             EtapeAssistant::Nom => {
                 let nom = self.nom_propose(q);
                 let fenetres = self.fenetres.iter().filter(|x| x.1).map(|(w, _)| fen_de(w, self.projet.as_deref(), &self.ecrans)).collect();
-                Suite::Fini(Espace { nom, projet: self.projet.clone(), fenetres, urls: self.urls.clone(), serveur: self.serveur.clone() })
+                Suite::Fini(Espace { nom, projet: self.projet.clone(), fenetres, urls: self.urls.clone(), serveur: self.serveur.clone(), a_accepter: false })
             }
         }
     }
@@ -848,6 +900,7 @@ pub mod tests {
             ],
             urls: vec!["https://exemple.org/doc".into(), "file:///C:/secret".into()],
             serveur: Some(Serveur { ligne: "npm run dev".into(), port: Some(3000), approuve: false }),
+            a_accepter: false,
         }
     }
 
@@ -993,6 +1046,48 @@ pub mod tests {
         retour(None, &g, &outils(), &mut faites, false);
         assert!(faites.is_empty());
         assert_eq!(g.journal.borrow().len(), 2, "scène et fin du mode jeu");
+    }
+
+    #[test]
+    fn un_espace_recu_ne_lance_rien_avant_l_accord() {
+        use crate::moteur::CmdEspace as C;
+        let v = importer(r#"{"nom":"equipe","a_accepter":false,"fenetres":[{"exe":"\\\\serveur\\partage\\outil.exe"},{"exe":"C:\\x\\charge.exe"}]}"#).unwrap();
+        let e = v[0].clone();
+        assert!(e.a_accepter, "le fichier ne peut pas s'accepter lui-même");
+        // « ouvrir » sans avoir confirmé, « travail » (qui rouvre l'espace) : aucun programme.
+        let f = faux();
+        for cmd in [C::Ouvrir("equipe".into()), C::Travail(Some("equipe".into()))] {
+            let r = executer(&cmd, Some(e.clone()), &Outils::default(), vec![], false, &f);
+            assert!(r.erreur && r.message.contains("pas encore accepté"), "{}", r.message);
+            assert!(r.espace.is_none_or(|e| e.a_accepter));
+        }
+        assert!(f.journal.borrow().is_empty(), "{:?}", f.journal.borrow());
+        // Accepté une fois : lancé, et plus de question ensuite.
+        let r = executer(&C::Ouvrir("equipe".into()), Some(e), &Outils::default(), vec![], true, &f);
+        assert_eq!(f.journal.borrow().iter().filter(|l| l.starts_with("lancer")).count(), 2);
+        assert!(!r.espace.unwrap().a_accepter);
+        // Un espace enregistré avant cette version reste accepté.
+        assert!(!serde_json::from_str::<Espace>(r#"{"nom":"ancien"}"#).unwrap().a_accepter);
+    }
+
+    #[test]
+    fn un_import_ne_remplace_jamais_un_espace() {
+        let mut la = vec![espace()];
+        let noms = ajouter(&mut la, importer(r#"[{"nom":"Atelier"},{"nom":"atelier"},{"nom":"autre"}]"#).unwrap());
+        assert_eq!(noms, ["Atelier 2", "atelier 3", "autre"]);
+        assert_eq!(la[0], espace(), "l'ancien garde ses adresses et son serveur");
+    }
+
+    #[test]
+    fn la_cle_est_un_mot_entier_du_titre() {
+        let w = |t: &str| fen(1, "C:\\g\\navigateur.exe", t, Rect::default());
+        let f = fen_de(&w("tube · GitHub"), Some("C:\\Demo\\tube"), &[ecran("A", 0, 1920, true)]);
+        assert_eq!(f.cle.as_deref(), Some("tube"));
+        assert!(membre(&f, &w("Problèmes · Desarrh/tube : suite")) && membre(&f, &w("TUBE")));
+        for etranger in ["Vidéo - YouTube", "tubes à essai", "main.rs - tube-v2 - Éditeur"] {
+            assert!(!membre(&f, &w(etranger)), "{etranger}");
+        }
+        assert_eq!(fen_de(&w("Vidéo - YouTube"), Some("C:\\Demo\\tube"), &[ecran("A", 0, 1920, true)]).cle, None);
     }
 
     #[test]

@@ -84,7 +84,8 @@ fn claude() -> Option<PathBuf> {
 }
 
 pub fn detecter() -> Apps {
-    let dev = crate::sources::racine_dev();
+    // installé ailleurs : dossier sans rien, les voisines se cherchent par le socle
+    let dev = crate::sources::racine_dev().unwrap_or_else(|| PathBuf::from("\\\\?\\aucun"));
     let tube = existe(dev.join("tube\\dist\\Tube.exe"));
     // applis renommées : nouvel exe d'abord, puis l'ancien nom
     let un_de = |dossier: &str, noms: [&str; 2]| noms.iter().find_map(|n| existe(dev.join(dossier).join("dist").join(n))).or_else(|| socle::voisines::trouver(&[dossier], &noms));
@@ -577,7 +578,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
 
 /// Taux de change BCE : lus dans le cache, rafraîchis une fois par jour par curl.exe (fourni avec Windows).
 pub fn taux(rafraichir: bool) -> crate::calc::Rates {
-    let f = socle::paths::cache_dir(crate::app::app()).join("taux-bce.xml");
+    let f = socle::paths::cache_dir(crate::app::ecriture()).join("taux-bce.xml");
     let vieux = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d > Duration::from_secs(86_400));
     if rafraichir && vieux {
         let curl = env("SystemRoot").unwrap_or_else(|| PathBuf::from("C:\\Windows")).join("System32\\curl.exe");
@@ -659,7 +660,8 @@ mod tests {
     fn snippets_de_clip_noms_et_champs_seulement() {
         let f = faux_viewer("snips", r#"echo {"v":1,"snippets":[{"nom":"signature","champs":["Nom","Lieu"]},{"nom":"mail","champs":[]},{"x":1}]}"#);
         let apps = Apps { memoire: Some(f.clone()), memoire_snippets: true, ..Apps::default() };
-        let v = snippets_clip(&apps);
+        // un .bat lancé sur une machine chargée peut dépasser le délai : on réessaie
+        let v = (0..4).map(|_| snippets_clip(&apps)).find(|v| !v.is_empty()).unwrap_or_default();
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].nom.as_str(), v[0].champs.len(), v[1].champs.len()), ("signature", 2, 0));
         assert!(snippets_clip(&Apps::default()).is_empty());

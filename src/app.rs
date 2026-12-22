@@ -56,8 +56,10 @@ const BILAN: f32 = 30.0;
 const PIED: f32 = 40.0;
 /// Place du bandeau de mise à jour (avancement, ou échec avec ses boutons).
 const BANDEAU_MAJ: f32 = 132.0;
-/// Hauteur maximale de la liste (au-delà : défilement qui suit la sélection).
+/// Hauteur maximale de la liste (au-delà : défilement qui suit la sélection) ; moins sur un écran
+/// trop bas pour elle (voir `liste_max`).
 const LISTE_MAX: f32 = 470.0;
+const LISTE_MIN: f32 = 150.0;
 
 /// Fenêtre de la barre la plus haute (points) : la capture du bureau la couvre.
 pub fn fenetre_max() -> (f32, f32) {
@@ -85,6 +87,9 @@ pub fn id_raccourcis() -> egui::Id {
 
 #[path = "accueil.rs"]
 mod accueil;
+#[cfg(test)]
+#[path = "essais.rs"]
+mod essais;
 
 /// Où écrire réglages et caches : jamais dans ceux de l'utilisateur en mode test (règle n° 0).
 pub fn ecriture() -> &'static str {
@@ -236,22 +241,34 @@ pub struct Settings {
     /// Raccourci global de la barre (vide = aucun : icône de notification seulement).
     #[serde(default = "barre_defaut")]
     pub raccourci_barre: String,
+    /// Dossier des projets (`d <projet>`, accueil). Vide : celui qui contient les applis.
+    #[serde(default)]
+    pub projets: String,
+    /// Fichier fautif ou lu en partie (voir `lecture.rs`).
+    #[serde(skip)]
+    pub lecture: crate::lecture::Etat,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut(), projets: String::new(), lecture: Default::default() }
     }
 }
 
 impl Settings {
     /// Mode test : les réglages de test s'ils existent (captures), sinon les vrais, en lecture.
     pub fn load() -> Self {
-        let test = socle::settings::path(ecriture());
-        let mut s: Settings = socle::settings::load(if test.exists() { ecriture() } else { app() });
-        crate::demenagement::suivre(&mut s, &sources::racine_dev());
+        let (test, vrai) = (socle::settings::path(ecriture()), socle::settings::path(app()));
+        let p = if test.exists() { &test } else { &vrai };
+        let (mut s, lecture) = crate::lecture::charger(p, *p == test);
+        s.lecture = lecture;
+        s.derniere = s.derniere.filter(|r| !r.prive()); // gardée par une version d'avant
+        sources::choisir_projets(&s.projets);
+        if let Some(racine) = sources::racine_dev() {
+            crate::demenagement::suivre(&mut s, &racine);
+        }
         s
     }
 }
@@ -396,8 +413,27 @@ enum Evt {
     /// Fenêtre fermée depuis la liste.
     Fermee(Result<Option<String>, String>),
     /// Fin d'un `--action` : ce qu'il a appris, et sa « dernière action ».
-    Action(Result<Option<String>, String>, Appris, Option<Res>),
+    Action(Result<Option<String>, String>, Retenu),
     Icone(String, Option<crate::icones::Img>),
+}
+
+/// Ce qu'une `--action` a appris, à ajouter aux réglages (qui ont pu changer entre-temps).
+#[derive(Default)]
+pub struct Retenu {
+    /// (requête, clé choisie)
+    choix: Option<(String, String)>,
+    derniere: Option<Res>,
+}
+
+impl Retenu {
+    pub fn dans(self, s: &mut Settings) {
+        if let Some((q, c)) = &self.choix {
+            s.appris.noter(q, c);
+        }
+        if self.derniere.is_some() {
+            s.derniere = self.derniere;
+        }
+    }
 }
 
 pub struct App {
@@ -416,6 +452,10 @@ pub struct App {
     confirm: Option<usize>,
     sel: Option<String>,
     msg: Option<(String, bool)>,
+    /// Message déjà dessiné : il ne revient pas à l'ouverture suivante.
+    msg_montre: Option<String>,
+    /// Date et taille de settings.json à sa dernière lecture.
+    reglages_vus: Option<(std::time::SystemTime, u64)>,
     asyncs: HashMap<Req, Vec<Res>>,
     en_cours: HashSet<Req>,
     tx: Sender<Evt>,
@@ -451,6 +491,8 @@ pub struct App {
     au_bout: bool,
     /// Icônes Windows et jaquettes : clé `Res::img` → texture (None = en cours ou introuvable).
     icones: HashMap<String, Option<egui::TextureHandle>>,
+    /// Images introuvables, et quand : redemandées après un moment (jaquette pas encore téléchargée).
+    icones_ratees: HashMap<String, Instant>,
     tx_ico: Sender<String>,
     /// Bilan du jour (barre vide, accueil), avec son heure.
     bilan: Option<(Bilan, Instant)>,
@@ -461,6 +503,8 @@ pub struct App {
     /// Panneau « Apparence » ouvert dans l'accueil.
     apparence: bool,
     pub vitre: Vitre,
+    /// Pixels par point de la barre.
+    pub ppp: f32,
     /// Police « affiche » : 0 absente, 1 ajoutée (active à l'image suivante), 2 prête.
     affiche: u8,
     /// Contenu de l'accueil, calculé à son ouverture.
@@ -517,6 +561,8 @@ impl App {
             // ancien nom gardé pour cette session (Lanceur tourne encore ou copie échouée)
             hab.set_dossier_cache(app());
         }
+        // Ctrl+6 est « Ctrl+- » sur un clavier français : egui rapetisserait la barre
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let pal = *hab.palette();
         let maj0 = s.maj.clone();
         let (tx, rx) = channel();
@@ -526,7 +572,7 @@ impl App {
         {
             let (tx, c) = (tx.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let jaq = socle::paths::cache_dir(app()).join("jaquettes");
+                let jaq = socle::paths::cache_dir(ecriture()).join("jaquettes");
                 let _ = std::fs::create_dir_all(&jaq);
                 let steam = sources::steam_path();
                 while let Ok(k) = rx_ico.recv() {
@@ -536,6 +582,7 @@ impl App {
                 }
             });
         }
+        crate::fond::connaitre_jeux(&d.items);
         let mut app = App {
             ctx: ctx.clone(),
             pal,
@@ -552,6 +599,8 @@ impl App {
             confirm: None,
             sel: None,
             msg: socle::crash::pending_toast(app(), "Launcher").map(|m| (m, true)),
+            msg_montre: None,
+            reglages_vus: Self::date_reglages(),
             asyncs: HashMap::new(),
             en_cours: HashSet::new(),
             tx,
@@ -573,12 +622,14 @@ impl App {
             rappel: None,
             au_bout: false,
             icones: HashMap::new(),
+            icones_ratees: HashMap::new(),
             tx_ico,
             bilan: None,
             hab,
             accueil: false,
             apparence: false,
             vitre: Vitre::default(),
+            ppp: 1.0,
             affiche: 0,
             vitrine: None,
             confirm_clic: None,
@@ -692,7 +743,10 @@ impl App {
 
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
-        self.relire_snippets();
+        // une erreur arrivée barre cachée se montre une fois
+        let vu = self.msg_montre.take();
+        self.msg = self.msg.take().filter(|m| m.1 && vu.as_ref() != Some(&m.0));
+        self.relire_reglages();
         self.relire_snippets_clip();
         self.converti = None;
         self.menu = None;
@@ -717,7 +771,6 @@ impl App {
         }
         self.sel = sel.filter(|s| s.chars().count() <= 20_000);
         self.asyncs.clear();
-        self.msg = self.msg.take().filter(|m| m.1);
         self.focus = true;
         self.calculer();
         if self.charge_le.elapsed() > Duration::from_secs(600) {
@@ -825,6 +878,15 @@ impl App {
         })
     }
 
+    /// L'espace d'une ligne épinglée a pu changer depuis (autre commande, plus accepté) : la ligne
+    /// montre toujours ce qu'elle va lancer.
+    fn epingle_a_jour(&self, r: &Res) -> Res {
+        match &r.action {
+            Action::Espace(moteur::CmdEspace::Ouvrir(n)) => self.s.espaces.iter().find(|e| e.nom == *n).map_or(r.clone(), |e| moteur::ligne_ouvrir(e, &self.d.apps)),
+            _ => r.clone(),
+        }
+    }
+
     /// Épingle ou désépingle un résultat (clic droit, Ctrl+P). L'ordre d'épinglage est gardé.
     fn basculer_epingle(&mut self, r: &Res) {
         if matches!(r.action, Action::Rien | Action::Fenetre { .. }) || r.cle.as_deref() == Some("maj") {
@@ -853,9 +915,19 @@ impl App {
         self.bilan.as_ref().map(|b| b.0.texte()).filter(|s| !s.is_empty() && self.vide())
     }
 
+    /// Place de la liste (points) : la barre et ses préfixes tiennent toujours dans l'écran.
+    fn liste_max(&self) -> f32 {
+        if self.vitre.mh == 0 {
+            return LISTE_MAX;
+        }
+        let bilan = if self.bilan_ligne().is_some() { BILAN } else { 0.0 };
+        let reste = (self.vitre.mh as f32 - self.vitre.oy as f32) / self.ppp.max(0.1);
+        (reste - MARGE - CHAMP - bilan - BAS_LISTE - PIED - MARGE_BAS).clamp(LISTE_MIN, LISTE_MAX)
+    }
+
     /// Hauteur de la barre (points) : champ, Bilan si la barre est vide, liste, pied.
     pub fn hauteur(&self) -> f32 {
-        let liste: f32 = self.lignes().iter().map(|x| x.1).sum::<f32>().min(LISTE_MAX);
+        let liste: f32 = self.lignes().iter().map(|x| x.1).sum::<f32>().min(self.liste_max());
         let bilan = if self.bilan_ligne().is_some() { BILAN } else { 0.0 };
         let maj = if self.maj_actif { BANDEAU_MAJ } else { 0.0 };
         CHAMP + bilan + if liste > 0.0 { liste + BAS_LISTE } else { 0.0 } + maj + PIED
@@ -927,7 +999,7 @@ impl App {
         }
         // Barre vide : les épinglés d'abord (sans doublon dans les récents).
         if self.assistant.is_none() && self.vide() && self.sel.is_none() && !self.s.epingles.is_empty() {
-            let ep = self.s.epingles.clone();
+            let ep: Vec<Res> = self.s.epingles.iter().map(|r| self.epingle_a_jour(r)).collect();
             res.retain(|r| r.section.as_deref() == Some(tr!("Dernière action")) || self.epingle(r).is_none());
             let sec = tr!("Épinglés").to_string();
             for (k, mut r) in ep.into_iter().enumerate() {
@@ -956,13 +1028,8 @@ impl App {
             eprintln!("recherche « {texte} » : {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
         }
         self.q_calc = Some(texte);
-        for r in &res {
-            if let Some(k) = &r.img
-                && !self.icones.contains_key(k)
-            {
-                self.icones.insert(k.clone(), None);
-                let _ = self.tx_ico.send(k.clone());
-            }
+        for k in res.iter().filter_map(|r| r.img.clone()).collect::<Vec<_>>() {
+            self.demander_icone(k);
         }
         self.i = self.i.min(res.len().saturating_sub(1));
         // La confirmation vaut pour un résultat, pas pour un numéro de ligne : la liste a pu bouger.
@@ -1024,6 +1091,14 @@ impl App {
         }
     }
 
+    fn demander_icone(&mut self, k: String) {
+        if !self.icones.contains_key(&k) && self.icones_ratees.get(&k).is_none_or(|t| t.elapsed() > Duration::from_secs(300)) {
+            self.icones_ratees.remove(&k);
+            self.icones.insert(k.clone(), None);
+            let _ = self.tx_ico.send(k);
+        }
+    }
+
     /// Événements des threads de fond.
     pub fn tick(&mut self) {
         self.en_capture = self.accueil && self.apparence && self.ctx.data(|d| d.get_temp::<usize>(id_raccourcis())).is_some();
@@ -1041,6 +1116,7 @@ impl App {
         while let Ok(e) = self.rx.try_recv() {
             match e {
                 Evt::Donnees(d) => {
+                    crate::fond::connaitre_jeux(&d.items);
                     self.d = d;
                     self.vitrine = None;
                     changer = true;
@@ -1069,9 +1145,13 @@ impl App {
                     self.asyncs.insert(Req::Bilan, v);
                     changer = true;
                 }
-                Evt::Icone(k, img) => {
-                    let t = img.map(|i| self.ctx.load_texture(&k, egui::ColorImage::from_rgba_unmultiplied([i.w as usize, i.h as usize], &i.rgba), egui::TextureOptions::LINEAR));
-                    self.icones.insert(k, t);
+                Evt::Icone(k, Some(i)) => {
+                    let t = self.ctx.load_texture(&k, egui::ColorImage::from_rgba_unmultiplied([i.w as usize, i.h as usize], &i.rgba), egui::TextureOptions::LINEAR);
+                    self.icones.insert(k, Some(t));
+                }
+                Evt::Icone(k, None) => {
+                    self.icones.remove(&k);
+                    self.icones_ratees.insert(k, Instant::now());
                 }
                 Evt::Async(r, v) => {
                     self.en_cours.remove(&r);
@@ -1134,12 +1214,11 @@ impl App {
                     self.asyncs.remove(&Req::Fenetres);
                     changer = true;
                 }
-                Evt::Action(r, appris, derniere) => {
+                Evt::Action(r, retenu) => {
                     if let Err(e) = r {
                         self.msg = Some((e, true));
                     }
-                    self.s.appris = appris;
-                    self.s.derniere = derniere;
+                    retenu.dans(&mut self.s);
                     self.saver.touch();
                     changer = true;
                 }
@@ -1153,7 +1232,7 @@ impl App {
         }
         self.suivre_apparence();
         self.tenir_verre();
-        if let Some(wait) = self.saver.tick(ecriture(), &self.s) {
+        if !self.s.lecture.gele && let Some(wait) = self.saver.tick(ecriture(), &self.s) {
             self.ctx.request_repaint_after(wait);
         }
         if let Some(e) = self.saver.take_error() {
@@ -1162,7 +1241,15 @@ impl App {
     }
 
     pub fn flush(&mut self) {
-        let _ = self.saver.flush(ecriture(), &self.s);
+        if !self.s.lecture.gele {
+            let _ = self.saver.flush(ecriture(), &self.s);
+            self.reglages_vus = Self::date_reglages();
+        }
+    }
+
+    fn date_reglages() -> Option<(std::time::SystemTime, u64)> {
+        let m = std::fs::metadata(socle::settings::path(ecriture())).ok()?;
+        Some((m.modified().ok()?, m.len()))
     }
 
     /// Snippets de Clip : relus en fond à l'ouverture (au plus toutes les 20 s), jamais pendant la frappe.
@@ -1191,13 +1278,34 @@ impl App {
         self.recharger();
     }
 
-    /// Les snippets se modifient à la main dans settings.json : relus avant d'écrire, sinon effacés.
-    fn relire_snippets(&mut self) {
-        if let Ok(b) = std::fs::read(socle::settings::path(ecriture()))
-            && let Ok(s) = serde_json::from_slice::<Settings>(&b)
-        {
+    /// settings.json se modifie à la main (snippets, mots, langue) : relu s'il a changé, avant
+    /// d'écrire dessus. Fautif : on le dit, et on n'y touche plus jusqu'à ce qu'il soit corrigé.
+    fn relire_reglages(&mut self) {
+        let date = Self::date_reglages();
+        if date.is_some() && date == self.reglages_vus && !self.s.lecture.gele {
+            if let Some(a) = self.s.lecture.avis.take() {
+                self.msg = Some((a, true));
+            }
+            return;
+        }
+        let gele = self.s.lecture.gele;
+        let (lu, etat) = crate::lecture::relire(&socle::settings::path(ecriture()), true);
+        self.reglages_vus = date.filter(|_| !etat.gele);
+        self.s.lecture = etat;
+        if let Some(a) = self.s.lecture.avis.take() {
+            self.msg = Some((a, true));
+        }
+        if gele && !self.s.lecture.gele {
+            self.saver.touch(); // ce qui attendait
+        }
+        if let Some(s) = lu {
             self.s.snippets = s.snippets;
             self.s.mots = s.mots;
+            if s.projets != self.s.projets {
+                self.s.projets = s.projets;
+                sources::choisir_projets(&self.s.projets);
+                self.recharger();
+            }
             if s.langue != self.s.langue {
                 self.s.langue = s.langue;
                 self.changer_langue();
@@ -1208,7 +1316,7 @@ impl App {
     /// Case « Démarrer avec Windows » du menu de l'icône. Écrit tout de suite : la barre est
     /// cachée, rien d'autre ne le ferait avant « Quitter ».
     pub fn set_demarrage(&mut self, on: bool) {
-        self.relire_snippets();
+        self.relire_reglages();
         self.s.demarrage = on;
         self.saver.touch();
         self.flush();
@@ -1371,21 +1479,20 @@ impl App {
             }
             C::Importer(chemin) => {
                 let r = std::fs::read_to_string(chemin).map_err(|e| e.to_string()).and_then(|t| crate::espace::importer(&t));
+                self.q.clear();
                 match r {
                     Ok(v) => {
-                        let n = v.len();
-                        for e in v {
-                            match self.s.espaces.iter_mut().find(|x| x.nom == e.nom) {
-                                Some(x) => *x = e,
-                                None => self.s.espaces.push(e),
-                            }
-                        }
+                        let noms = crate::espace::ajouter(&mut self.s.espaces, v);
                         self.saver.touch();
-                        self.msg = Some((tr!("{n} espace(s) importé(s)", n = n), false));
+                        self.msg = Some((tr!("Importé : {l}", l = noms.join(", ")), false));
+                        // ce qu'il lancerait, tout de suite sous les yeux
+                        if let Some(n) = noms.first() {
+                            (self.q, self.curseur_fin) = (format!("{} {n}", tr!("ouvrir")), true);
+                        }
                     }
                     Err(e) => self.msg = Some((e, true)),
                 }
-                self.q.clear();
+                self.prefixe = None;
                 self.calculer();
             }
             C::Ouvrir(nom) | C::Pause(nom) | C::Fermer(nom) | C::Jeu(Some(nom)) | C::Travail(Some(nom)) => self.lancer_espace(cmd.clone(), Some(nom.clone())),
@@ -1409,6 +1516,7 @@ impl App {
             let t = self.texte();
             retenir_recherche(&mut self.s.historique, &t);
             self.saver.touch();
+            (self.msg, self.msg_montre) = (None, None);
         }
         match &action {
             Action::Rien | Action::Epingler => return,
@@ -1489,10 +1597,12 @@ impl App {
             let t = self.texte();
             self.s.appris.noter(&t, c);
         }
-        let mut derniere = r.clone();
-        derniere.action = action.clone();
-        derniere.alt = None;
-        self.s.derniere = Some(derniere);
+        if !r.prive() {
+            let mut derniere = r.clone();
+            derniere.action = action.clone();
+            derniere.alt = None;
+            self.s.derniere = Some(derniere);
+        }
         self.saver.touch();
         let garder = matches!(action, Action::Sortie { .. });
         if garder {
@@ -1521,7 +1631,8 @@ impl App {
     }
 
     /// Sans interface (`--action`) : exécute le premier résultat, en attendant le travail lent.
-    pub fn action_directe(d: &Donnees, s: &mut Settings, q: &str) -> Result<Option<String>, String> {
+    /// `retenu` reçoit ce qu'il faut ajouter aux réglages.
+    pub fn action_directe(d: &Donnees, s: &Settings, q: &str, retenu: &mut Retenu) -> Result<Option<String>, String> {
         let mut asyncs = HashMap::new();
         let clip = integr::snippets_clip(&d.apps);
         for _ in 0..2 {
@@ -1531,16 +1642,18 @@ impl App {
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
                 let r = res.into_iter().find(|r| r.action != Action::Rien).ok_or_else(|| tr!("rien pour « {q} »", q = q))?;
                 if let Some(c) = &r.cle {
-                    s.appris.noter(q, c);
+                    retenu.choix = Some((q.to_string(), c.clone()));
                 }
                 if let Action::Remplir(t) = &r.action {
                     // « volume » complète en « vol », qui se complète en lui-même : il manque la valeur.
                     if t == q {
                         return Err(tr!("« {q} » : il manque la suite", q = q));
                     }
-                    return App::action_directe(d, s, t);
+                    return App::action_directe(d, s, t, retenu);
                 }
-                s.derniere = Some(r.clone());
+                if !r.prive() {
+                    retenu.derniere = Some(r.clone());
+                }
                 return integr::executer(&r.action);
             }
             for r in lent {
@@ -1560,6 +1673,8 @@ impl App {
         let retour_vide = self.q.is_empty() && (self.prefixe.is_some() || self.menu.is_some());
         let (au_bout, menu) = (self.au_bout && !self.vide(), self.menu.is_some());
         let (bas, haut, actions, maj_entree, ctrl_entree, numero, entree, echap, tab, retour, epingler) = self.ctx.input_mut(|i| {
+            // Entrée gardée enfoncée : la répétition n'est pas une deuxième Entrée (confirmation).
+            i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, repeat: true, .. }));
             let maj_entree = i.consume_key(Modifiers::SHIFT, Key::Enter);
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowDown),
@@ -1567,7 +1682,7 @@ impl App {
                 i.consume_key(Modifiers::COMMAND, Key::K) || (au_bout && !menu && i.consume_key(Modifiers::NONE, Key::ArrowRight)),
                 maj_entree,
                 i.consume_key(Modifiers::COMMAND, Key::Enter),
-                CHIFFRES.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)),
+                chiffre(&mut i.events),
                 // Après Maj+Entrée : egui ignore un Maj en trop, `NONE` l'avalerait.
                 i.consume_key(Modifiers::NONE, Key::Enter),
                 i.consume_key(Modifiers::NONE, Key::Escape),
@@ -2169,6 +2284,8 @@ impl App {
             self.focus = false;
         }
         if self.q != avant {
+            // le message a été lu : on tape la suite (« … » : une action est en cours)
+            self.msg = self.msg.take().filter(|m| m.0 == "…");
             self.normaliser();
             self.calculer();
         }
@@ -2391,7 +2508,7 @@ impl App {
 
         // --- Résultats par section ---
         let total: f32 = self.lignes().iter().map(|x| x.1).sum();
-        let zone = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), total.min(LISTE_MAX)));
+        let zone = Rect::from_min_size(pos2(barre.left(), y), vec2(barre.width(), total.min(self.liste_max())));
         let clic = self.dessiner_liste(ui, zone);
         // --- Mise à jour en cours ou ratée : le bandeau du socle, visible quoi qu'on tape ---
         {
@@ -2414,6 +2531,7 @@ impl App {
         socle::theme::anim::fond(ui, bouton, &rep, false, p.hover_bg, p.sel_bg, egui::CornerRadius::same(6));
         ui.painter().galley(pos2(pied.right() - 20.0 - g.size().x, pied.center().y - g.size().y / 2.0), g, p.accent);
         let place = bouton.left() - pied.left() - 24.0;
+        self.msg_montre = self.msg.as_ref().map(|m| m.0.clone()).or(self.msg_montre.take());
         match &self.msg {
             Some((m, err)) => socle::ui::paint_text_left(ui, pied, pied.left() + 20.0, m, FontId::proportional(12.0), if *err { p.del } else { p.accent }, place),
             None => {
@@ -2622,15 +2740,28 @@ impl App {
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
         let d = self.d.clone();
-        let mut s = Settings { demarrage: self.s.demarrage, appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), historique: vec![], derniere: self.s.derniere.clone(), maj: Default::default(), langue: self.s.langue.clone(), apparence: self.s.apparence.clone(), epingles: vec![], espaces: self.s.espaces.clone(), espace_actif: None, bascule: vec![], raccourci_accueil: String::new(), raccourci_barre: String::new() };
+        let s = Settings { appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), derniere: self.s.derniere.clone(), espaces: self.s.espaces.clone(), ..Settings::default() };
         self.fond(move || {
-            let r = App::action_directe(&d, &mut s, &q);
-            Evt::Action(r, s.appris, s.derniere)
+            let mut retenu = Retenu::default();
+            let r = App::action_directe(&d, &s, &q, &mut retenu);
+            Evt::Action(r, retenu)
         });
     }
 }
 
 /// Garde les 50 dernières recherches, sans doublon. Jamais `;snippet valeurs` : du texte personnel.
+/// Ctrl+1…9 : la touche de la rangée des chiffres, quel que soit le clavier. Sur un clavier français
+/// elle porte « ' » ou « - » : sa place (`physical_key`) compte alors, pas son signe.
+fn chiffre(events: &mut Vec<egui::Event>) -> Option<usize> {
+    let rang = |k: &Key| CHIFFRES.iter().position(|c| c == k);
+    let (i, n) = events.iter().enumerate().find_map(|(i, e)| match e {
+        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => Some((i, rang(key).or(physical_key.as_ref().and_then(rang))?)),
+        _ => None,
+    })?;
+    events.remove(i);
+    Some(n)
+}
+
 fn retenir_recherche(h: &mut Vec<String>, t: &str) {
     let t = t.trim();
     if t.is_empty() || t.starts_with(';') || t.len() > 200 {
@@ -2890,8 +3021,7 @@ mod tests {
     #[test]
     fn action_incomplete_ne_boucle_pas() {
         let d = Donnees { items: vec![], index: socle::fuzzy::Index::new(), projets: vec![], apps: Apps::default(), taux: Default::default() };
-        let mut s = Settings::default();
-        assert!(App::action_directe(&d, &mut s, "volume").is_err());
+        assert!(App::action_directe(&d, &Settings::default(), "volume", &mut Retenu::default()).is_err());
     }
 }
 
