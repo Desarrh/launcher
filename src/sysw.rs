@@ -204,6 +204,34 @@ pub fn sleep() -> Result<(), String> {
     Ok(())
 }
 
+/// Arguments de `shutdown.exe`. Sans `/f` : une appli qui a du travail non enregistré peut retenir l'arrêt.
+fn args_arret(a: crate::moteur::Arret) -> &'static [&'static str] {
+    use crate::moteur::Arret::*;
+    match a {
+        Eteindre => &["/s", "/t", "0"],
+        Redemarrer => &["/r", "/t", "0"],
+        Deconnecter => &["/l"],
+    }
+}
+
+/// Essais : ce qui aurait été demandé à Windows. Aucun essai n'éteint l'ordinateur.
+pub static ARRETS_SIMULES: std::sync::Mutex<Vec<crate::moteur::Arret>> = std::sync::Mutex::new(Vec::new());
+
+/// Éteint, redémarre ou ferme la session, comme le menu Démarrer.
+pub fn arreter(a: crate::moteur::Arret) -> Result<(), String> {
+    if cfg!(test) || socle::testmode::enabled() {
+        if let Ok(mut v) = ARRETS_SIMULES.lock() {
+            v.push(a);
+        }
+        return Ok(());
+    }
+    let exe = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\shutdown.exe");
+    match run_capture(&exe, args_arret(a), Duration::from_secs(10))? {
+        (0, _) => Ok(()),
+        (code, _) => Err(tr!("Windows a refusé (code {code})", code = code)),
+    }
+}
+
 /// Vide la corbeille ; la confirmation Windows est conservée, seul le son est coupé.
 pub fn empty_recycle_bin() -> Result<(), String> {
     let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOSOUND) };
@@ -433,6 +461,15 @@ mod tests {
         assert!(c.try_wait().expect("try_wait").is_none(), "l'enfant devait survivre");
         kill(pid, &cache()).expect("kill");
         c.wait().expect("wait");
+    }
+
+    #[test]
+    fn arret_sans_forcer() {
+        use crate::moteur::Arret::*;
+        for a in [Eteindre, Redemarrer, Deconnecter] {
+            assert!(!args_arret(a).contains(&"/f"), "une appli doit pouvoir demander d'enregistrer");
+        }
+        assert_eq!((args_arret(Eteindre)[0], args_arret(Redemarrer)[0], args_arret(Deconnecter)[0]), ("/s", "/r", "/l"));
     }
 
     #[test]

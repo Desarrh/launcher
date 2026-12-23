@@ -162,6 +162,11 @@ fn coller_milliers(s: &str) -> String {
     o
 }
 
+/// Résultat copié (« 21.3 ») tel qu'on le taperait dans la langue affichée, pour continuer un calcul.
+pub fn a_la_frappe(copie: &str) -> String {
+    if copie.parse::<f64>().is_ok() && socle::i18n::current() == "fr" { copie.replace('.', ",") } else { copie.to_string() }
+}
+
 /// « 12/05/2026 », « 12-05-2026 », « 2026-05-12 » : une date, pas une division.
 fn est_une_date(q: &str) -> bool {
     let Some(sep) = q.chars().find(|c| !c.is_ascii_digit()).filter(|c| "/-.".contains(*c)) else { return false };

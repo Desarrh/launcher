@@ -29,6 +29,8 @@ pub enum Fond {
     Demarrage(bool),
     /// « Mettre à jour » dans le menu de l'icône.
     MiseAJour,
+    /// Applis où le raccourci se tait, après un changement dans le menu.
+    Silence(Vec<String>),
     Quitter,
 }
 
@@ -50,6 +52,7 @@ const CMD_DEMARRAGE: usize = 2;
 const CMD_QUITTER: usize = 3;
 const CMD_ACCUEIL: usize = 4;
 const CMD_MAJ: usize = 5;
+const CMD_SILENCE: usize = 6;
 
 /// Version prête à installer (« v1.2.3 »), pour le menu de l'icône ; posée par l'interface.
 static DISPO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -313,6 +316,44 @@ fn exe_de_jeu(exe: &str) -> bool {
     DOSSIERS_JEUX.iter().any(|d| e.contains(d)) || JEUX_CONNUS.lock().is_ok_and(|j| j.iter().any(|d| e.starts_with(d.as_str())))
 }
 
+/// Applis où le raccourci n'ouvre pas la barre (chemins en minuscules).
+static SILENCE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn taire(l: &[String]) {
+    if let Ok(mut s) = SILENCE.lock() {
+        *s = l.iter().map(|e| e.to_lowercase()).collect();
+    }
+}
+
+fn tait(exe: &str) -> bool {
+    let e = exe.to_lowercase();
+    SILENCE.lock().is_ok_and(|s| s.contains(&e))
+}
+
+/// Ajoute ou retire l'appli ; rend la nouvelle liste.
+fn basculer_silence(exe: &str) -> Vec<String> {
+    let e = exe.to_lowercase();
+    let Ok(mut s) = SILENCE.lock() else { return vec![] };
+    if s.contains(&e) { s.retain(|x| *x != e) } else { s.push(e) }
+    s.clone()
+}
+
+/// L'appli de devant est de celles où le raccourci se tait.
+fn silence_ici() -> bool {
+    if SILENCE.lock().is_ok_and(|s| s.is_empty()) {
+        return false;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    crate::sysw::exe_of(pid).is_some_and(|e| tait(&e.to_string_lossy()))
+}
+
+/// La dernière appli utilisée : celle que propose « Se taire dans… » (le menu est ouvert, elle
+/// n'est plus devant). Ni Launcher, ni l'Explorateur, qui tient aussi le bureau.
+fn derniere_appli(fenetres: Vec<crate::espace::Fenetre>, moi: u32) -> Option<String> {
+    fenetres.into_iter().find(|f| f.pid != moi && !f.exe.to_lowercase().ends_with("\\explorer.exe")).map(|f| f.exe)
+}
+
 /// Un jeu occupe tout l'écran : plein écran exclusif, ou fenêtre sans bord de la taille de l'écran
 /// venant d'une boutique de jeux. Une vidéo ou un navigateur en plein écran n'en est pas un.
 fn jeu_plein_ecran() -> bool {
@@ -374,7 +415,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             return 0;
         }
         match msg {
-            WM_HOTKEY if jeu_plein_ecran() => 0, // l'icône de notification ouvre toujours la barre
+            WM_HOTKEY if jeu_plein_ecran() || silence_ici() => 0, // l'icône de notification ouvre toujours la barre
             WM_HOTKEY if wp as i32 == ID_HOTKEY => {
                 afficher(false);
                 0
@@ -425,6 +466,15 @@ unsafe fn menu(hwnd: HWND) {
         AppendMenuW(m, MF_STRING, CMD_ACCUEIL, w(&libelle(tr!("Accueil"), &a)).as_ptr());
         let chk = if autostart_on() { MF_CHECKED } else { MF_UNCHECKED };
         AppendMenuW(m, MF_STRING | chk, CMD_DEMARRAGE, w(tr!("Démarrer avec Windows")).as_ptr());
+        let appli = {
+            use crate::espace::Systeme;
+            derniere_appli(crate::fenetres::Reel.fenetres(), std::process::id())
+        };
+        if let Some(a) = &appli {
+            let nom = std::path::Path::new(a).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let chk = if tait(a) { MF_CHECKED } else { MF_UNCHECKED };
+            AppendMenuW(m, MF_STRING | chk, CMD_SILENCE, w(&tr!("Se taire dans {a}", a = nom.replace('&', "&&"))).as_ptr());
+        }
         if let Some(v) = DISPO.lock().ok().and_then(|d| d.clone()) {
             AppendMenuW(m, MF_STRING, CMD_MAJ, w(&tr!("Mettre à jour ({v})", v = v)).as_ptr());
         }
@@ -444,6 +494,11 @@ unsafe fn menu(hwnd: HWND) {
                 send(Fond::Demarrage(on));
             }
             CMD_MAJ => send(Fond::MiseAJour),
+            CMD_SILENCE => {
+                if let Some(a) = &appli {
+                    send(Fond::Silence(basculer_silence(a)));
+                }
+            }
             CMD_QUITTER => send(Fond::Quitter),
             _ => {}
         }
@@ -516,6 +571,17 @@ mod tests {
         let it = |cible: &str| crate::sources::Item { genre: crate::sources::Genre::Jeu, nom: "Truc".into(), cible: cible.into(), detail: String::new(), img: None, id: None };
         connaitre_jeux(&[it(r"D:\Mes jeux\Truc\Truc.exe"), it("steam://rungameid/1"), it(r"E:\seul.exe")]);
         assert!(exe_de_jeu(r"D:\Mes jeux\Truc\bin\truc-dx12.exe") && !exe_de_jeu(r"E:\autre\vlc.exe"));
+    }
+
+    #[test]
+    fn se_taire_dans_une_appli() {
+        let f = |exe: &str, pid| crate::espace::Fenetre { exe: exe.into(), pid, h: pid as isize, titre: String::new(), rect: crate::espace::Rect { x: 0, y: 0, l: 10, h: 10 }, etat: crate::espace::EtatFen::Normal };
+        let l = vec![f(r"C:\Launcher.exe", 7), f(r"C:\Windows\explorer.exe", 2), f(r"C:\Atelier\Dessin.exe", 3), f(r"C:\x\Autre.exe", 4)];
+        let a = derniere_appli(l, 7).unwrap();
+        assert_eq!(a, r"C:\Atelier\Dessin.exe");
+        assert_eq!(basculer_silence(&a), [r"c:\atelier\dessin.exe"]);
+        assert!(tait(r"C:\ATELIER\Dessin.exe") && !tait(r"C:\x\Autre.exe"));
+        assert!(basculer_silence(&a).is_empty() && !tait(&a));
     }
 
     #[test]

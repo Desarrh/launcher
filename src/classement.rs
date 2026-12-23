@@ -54,7 +54,7 @@ const CAS: &[(&str, &str)] = &[
 ];
 
 /// Requêtes qui doivent réussir au moins ; le détail des ratés s'affiche avec `--nocapture`.
-const EXIGE: usize = 83;
+const EXIGE: usize = 98;
 
 pub fn applis() -> Apps {
     let x = |n: &str| Some(PathBuf::from(format!("C:\\s\\{n}.exe")));
@@ -83,8 +83,9 @@ pub fn liste(q: &str, appris: &Appris, sel: Option<&str>) -> Vec<Res> {
     let index = socle::fuzzy::Index::from_iter(items.iter().map(|i| i.nom.as_str()));
     let (mots, projets) = (crate::mots::defaut(), ["atelier", "carnet", "meteo"].map(|n| PathBuf::from(format!("C:\\Demo\\{n}"))));
     let mut asyncs = HashMap::new();
+    let sel = sel.map(|s| moteur::selection(s, &calc::Rates::default()));
     loop {
-        let cx = Ctx { items: &items, index: &index, appris, taux: &calc::Rates::default(), snippets: &BTreeMap::new(), snippets_clip: &[], espaces: &[], mots: &mots, projets: &projets, apps: &apps, sel, derniere: None, asyncs: &asyncs };
+        let cx = Ctx { items: &items, index: &index, appris, taux: &calc::Rates::default(), snippets: &BTreeMap::new(), snippets_clip: &[], espaces: &[], mots: &mots, noms: &BTreeMap::new(), masques: &[], projets: &projets, apps: &apps, sel: sel.as_deref(), derniere: None, asyncs: &asyncs };
         let (res, reqs) = moteur::requete(q, &cx);
         if reqs.is_empty() {
             return res;

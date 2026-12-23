@@ -40,35 +40,6 @@ fn heure_locale() -> (u16, u16, u16, u16, u16, u16) {
     (t.wDayOfWeek, t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond)
 }
 
-fn nom_jour(j: u16) -> &'static str {
-    match j {
-        0 => tr!("dimanche"),
-        1 => tr!("lundi"),
-        2 => tr!("mardi"),
-        3 => tr!("mercredi"),
-        4 => tr!("jeudi"),
-        5 => tr!("vendredi"),
-        _ => tr!("samedi"),
-    }
-}
-
-fn nom_mois(m: u16) -> &'static str {
-    match m {
-        1 => tr!("janvier"),
-        2 => tr!("février"),
-        3 => tr!("mars"),
-        4 => tr!("avril"),
-        5 => tr!("mai"),
-        6 => tr!("juin"),
-        7 => tr!("juillet"),
-        8 => tr!("août"),
-        9 => tr!("septembre"),
-        10 => tr!("octobre"),
-        11 => tr!("novembre"),
-        _ => tr!("décembre"),
-    }
-}
-
 /// « hier », « il y a 3 h »…
 fn depuis(t: u64) -> String {
     let age = moteur::maintenant().saturating_sub(t);
@@ -81,11 +52,18 @@ fn depuis(t: u64) -> String {
     }
 }
 
+impl Vitrine {
+    /// Ce que l'accueil montre avec une image.
+    pub fn resultats(&self) -> impl Iterator<Item = &Res> {
+        self.reprendre.iter().map(|x| &x.0).chain(self.frequents.iter().map(|x| &x.0))
+    }
+}
+
 impl App {
     /// Calcule le contenu de l'accueil et demande ses images.
     fn faire_vitrine(&mut self) -> Vitrine {
         let usage = &self.s.appris.usage;
-        let mut vus: Vec<(&sources::Item, u32, u64)> = self.d.items.iter().filter(|it| it.genre != Genre::Commande).filter_map(|it| usage.get(&it.cible).map(|&(n, t)| (it, n, t))).collect();
+        let mut vus: Vec<(&sources::Item, u32, u64)> = self.d.items.iter().filter(|it| it.genre != Genre::Commande && !self.s.masques.contains(&it.cible)).filter_map(|it| usage.get(&it.cible).map(|&(n, t)| (it, n, t))).collect();
         vus.sort_by(|a, b| b.2.cmp(&a.2));
         let reprendre: Vec<(Res, u64)> = vus.iter().take(4).map(|(it, _, t)| (en_grand(moteur::item_res(it, &self.d.apps)), *t)).collect();
         vus.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)));
@@ -126,6 +104,8 @@ impl App {
             snippets_clip: &self.snippets_clip,
             espaces: &self.s.espaces,
             mots: &self.s.mots,
+            noms: &self.s.noms,
+            masques: &self.s.masques,
             projets: &d.projets,
             apps: &d.apps,
             sel: None,
@@ -140,9 +120,13 @@ impl App {
         let cle = r.cle.clone().unwrap_or(r.titre.clone());
         if r.confirmer && self.confirm_clic.as_ref() != Some(&cle) {
             self.confirm_clic = Some(cle);
+            self.demande_le = Instant::now();
             // un espace à accepter : ce qu'il lancerait est dans son sous-titre
             let t = if matches!(r.action, Action::Espace(_)) { format!("{} · {}", r.titre, r.sous) } else { r.titre };
             self.msg = Some((tr!("{t} ?", t = t), false));
+            return;
+        }
+        if self.trop_vite(&r) {
             return;
         }
         self.confirm_clic = None;
@@ -253,7 +237,7 @@ impl App {
             self.plaque(ui, Rect::from_min_size(pos2(lx - 22.0, s.top() + 28.0), vec2(340.0, 112.0)), self.coin(22.0), &p);
         }
         ui.painter().text(pos2(lx - 3.0, s.top() + 70.0), Align2::LEFT_CENTER, format!("{h:02}:{mi:02}"), fort(64.0), p.text);
-        let date = tr!("{jour} {n} {mois}", jour = nom_jour(js), n = jour, mois = nom_mois(mois));
+        let date = tr!("{jour} {n} {mois}", jour = crate::dates::nom_jour(js), n = jour, mois = crate::dates::nom_mois(mois));
         ui.painter().text(pos2(lx, s.top() + 122.0), Align2::LEFT_CENTER, &date, FontId::proportional(15.0), sur_fond);
         // l'heure change : une image par minute, seulement pendant que l'accueil est ouvert
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(60 - sec.min(59) as u64));
@@ -407,6 +391,8 @@ impl App {
                     self.reglage_raccourci(ui);
                     ui.add_space(14.0);
                     self.reglage_mots(ui);
+                    self.reglage_projets(ui);
+                    self.reglage_masques(ui);
                     // captures : bas de la colonne (thèmes, raccourcis)
                     if socle::testmode::enabled() && std::env::var_os("LANCEUR_DEFILER").is_some() {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));

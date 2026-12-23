@@ -51,6 +51,16 @@ pub enum Sys {
     Accueil,
     /// Commande d'apparence du socle (`apparence.*`).
     Apparence(String),
+    /// Éteindre, redémarrer, se déconnecter : jamais retenu, épinglé ni répété par « ! » (les
+    /// versions d'avant ne sauraient d'ailleurs pas relire ce mot dans les réglages).
+    Arret(Arret),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Arret {
+    Eteindre,
+    Redemarrer,
+    Deconnecter,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +88,10 @@ pub enum Action {
     Fichier { cmd: CmdFichier, chemin: String },
     /// Épingler ou désépingler le résultat dont le menu est ouvert.
     Epingler,
+    /// Lui donner un nom court, tapé dans la barre.
+    NomCourt,
+    /// Ne plus le proposer.
+    Masquer,
     Rien,
 }
 
@@ -150,8 +164,30 @@ impl Res {
     /// jamais gardé dans les réglages.
     pub fn prive(&self) -> bool {
         self.ico == Ico::Memoire
+            || self.arret()
             || self.cle.as_deref() == Some(CLE_SELECTION)
             || matches!(&self.action, Action::Sortie { args, .. } if matches!(args.first().map(String::as_str), Some("--copier" | "--snippet")))
+    }
+}
+
+impl Res {
+    /// Éteint ou redémarre l'ordinateur, ou ferme la session.
+    pub fn arret(&self) -> bool {
+        matches!(self.action, Action::Sys(Sys::Arret(_)))
+    }
+    /// Tab met ce résultat dans la barre. Ni une date ni « Aucun résultat » : il n'y a rien à continuer.
+    pub fn completable(&self) -> bool {
+        match &self.action {
+            Action::Rien => false,
+            Action::Copier(v) if self.ico == Ico::Calc => v.parse::<f64>().is_ok(),
+            _ => true,
+        }
+    }
+    /// Ce que l'utilisateur a écrit désigne exactement cette commande (`--action`).
+    pub fn nomme(&self, q: &str) -> bool {
+        let f = socle::fuzzy::fold(q.trim());
+        let fr = self.cle.as_deref().and_then(|k| k.strip_prefix("cmd:")).unwrap_or("");
+        [self.titre.as_str(), fr].iter().chain(autres_noms(fr)).any(|t| socle::fuzzy::fold(t) == f)
     }
 }
 
@@ -182,8 +218,15 @@ pub enum Req {
     Fenetres,
 }
 
+impl Req {
+    /// Lance un programme pour le texte en cours de frappe : attend une pause (`PAUSE_FRAPPE`).
+    pub fn attend_une_pause(&self) -> bool {
+        matches!(self, Req::Memoire(_) | Req::TachesComprendre(_) | Req::TachesLister(Some(_)))
+    }
+}
+
 /// Apps maison trouvées, avec ce que leur CLI sait faire (règle 4 : absente = entrée masquée).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Apps {
     pub tube: Option<PathBuf>,
     pub vigie: Option<PathBuf>,
@@ -296,9 +339,14 @@ pub struct Ctx<'a> {
     pub snippets_clip: &'a [SnippetClip],
     pub espaces: &'a [Espace],
     pub mots: &'a [crate::mots::Mot],
+    /// Noms courts choisis (« ps » → clé de l'appli) et clés à ne plus proposer.
+    pub noms: &'a BTreeMap<String, String>,
+    pub masques: &'a [String],
     pub projets: &'a [PathBuf],
     pub apps: &'a Apps,
-    pub sel: Option<&'a str>,
+    /// Actions sur le texte sélectionné (voir `selection`), prêtes d'avance : les préparer à chaque
+    /// lettre relirait tout le texte.
+    pub sel: Option<&'a [Res]>,
     pub derniere: Option<&'a Res>,
     pub asyncs: &'a HashMap<Req, Vec<Res>>,
 }
@@ -309,6 +357,9 @@ pub fn commandes(apps: &Apps) -> Vec<Res> {
     let mut v = vec![
         Res::new(Ico::Commande, tr!("Verrouiller"), "Windows", Action::Sys(Sys::Verrouiller)).cle("cmd:Verrouiller"),
         Res::new(Ico::Commande, tr!("Veille"), "Windows", Action::Sys(Sys::Veille)).confirmer().cle("cmd:Veille"),
+        Res::new(Ico::Commande, tr!("Éteindre"), "Windows", Action::Sys(Sys::Arret(Arret::Eteindre))).confirmer().cle("cmd:Éteindre"),
+        Res::new(Ico::Commande, tr!("Redémarrer"), "Windows", Action::Sys(Sys::Arret(Arret::Redemarrer))).confirmer().cle("cmd:Redémarrer"),
+        Res::new(Ico::Commande, tr!("Se déconnecter"), "Windows", Action::Sys(Sys::Arret(Arret::Deconnecter))).confirmer().cle("cmd:Se déconnecter"),
         Res::new(Ico::Commande, tr!("Vider la corbeille"), "Windows", Action::Sys(Sys::ViderCorbeille)).cle("cmd:Vider la corbeille"),
         Res::new(Ico::Dossier, tr!("Corbeille"), "Windows", ouvrir("shell:RecycleBinFolder")).cle("cmd:Corbeille"),
         Res::new(Ico::Son, tr!("Muet"), tr!("Son"), Action::Sys(Sys::Muet)).cle("cmd:Muet"),
@@ -336,6 +387,17 @@ pub fn commandes(apps: &Apps) -> Vec<Res> {
         v.push(Res::new(Ico::Jauge, "Recap", "", Action::Remplir("bilan".into())).cle("cmd:Bilan"));
     }
     v
+}
+
+/// Autres façons d'appeler une commande (par son nom français), dans les deux langues.
+fn autres_noms(fr: &str) -> &'static [&'static str] {
+    match fr {
+        "À quoi je joue ?" => &["what should i play"],
+        "Éteindre" => &["shutdown", "shut down", "power off", "arrêter"],
+        "Redémarrer" => &["restart", "reboot"],
+        "Se déconnecter" => &["déconnexion", "déconnecter", "log off", "logout", "sign out"],
+        _ => &[],
+    }
 }
 
 /// Remplace les lettres d'une frappe AZERTY ↔ QWERTY (a/q, z/w, m/;).
@@ -387,6 +449,8 @@ pub fn item_res(it: &Item, apps: &Apps) -> Res {
     r
 }
 
+/// Au-dessus de tout, même du dernier choix pour la même requête.
+const NOM_COURT: i32 = 30_000;
 /// Un mot tapé qui est un mot entier du nom (« obs » → OBS Studio) passe devant un simple début
 /// (Obsidian).
 const MOT_ENTIER: i32 = 450;
@@ -408,17 +472,25 @@ enum Lien {
     Autre,
 }
 
+/// Lettres trouvées une à une, loin les unes des autres : au-delà de quatre, une faute de frappe est
+/// plus probable (« temas » : « Microsoft Teams » avant « invite de commandes »).
+fn eparpille(s: i32, q: &str) -> i32 {
+    if (600..1400).contains(&s) && q.trim().chars().count() >= 5 { 700 } else { 0 }
+}
+
 /// Recherche floue dans les apps et jeux (+ commandes et pages de Windows), avec repli AZERTY ↔ QWERTY.
 fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i32, Res, Lien)> {
     let mut out: Vec<(i32, Res, Lien)> = vec![];
     let mut vus = std::collections::HashSet::new();
-    for (i, s) in crate::noms::trouver(q, cx.items).into_iter().chain(cx.index.search(q, limit * 2).into_iter().map(|h| (h.index, h.score))) {
+    // le nom court choisi par l'utilisateur gagne toujours
+    let choisi = cx.noms.get(&socle::fuzzy::fold(q.trim())).and_then(|c| cx.items.iter().position(|i| i.cible == *c)).map(|i| (i, NOM_COURT));
+    for (i, s) in choisi.into_iter().chain(crate::noms::trouver(q, cx.items)).chain(cx.index.search(q, limit * 2).into_iter().map(|h| (h.index, h.score))) {
         let it = &cx.items[i];
-        if seulement.is_some_and(|g| g != it.genre) || !vus.insert(i) {
+        if seulement.is_some_and(|g| g != it.genre) || !vus.insert(i) || cx.masques.contains(&it.cible) {
             continue;
         }
         let net = s >= crate::noms::SCORE || crate::app::mots_commencent(&it.nom, q);
-        let s = s + if mots_entiers(&it.nom, q) { MOT_ENTIER } else { 0 };
+        let s = s + if mots_entiers(&it.nom, q) { MOT_ENTIER } else { 0 } - eparpille(s, q);
         out.push((s + cx.appris.bonus(&it.cible), item_res(it, cx.apps), if net { Lien::Nom } else { Lien::Autre }));
     }
     let inv = clavier_inverse(q);
@@ -426,14 +498,17 @@ fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i
         for c in commandes(cx.apps) {
             // Le nom français (dans la clé) marche aussi en anglais : les boutons Stream Deck restent valables.
             let fr = c.cle.as_deref().and_then(|k| k.strip_prefix("cmd:")).unwrap_or("");
-            // Quelques phrases anglaises marchent aussi dans l'interface française (et l'inverse par la clé).
-            let en = if fr == "À quoi je joue ?" { "what should i play" } else { "" };
-            let score = |q: &str| socle::fuzzy::score(&c.titre, q).max(socle::fuzzy::score(fr, q)).max(socle::fuzzy::score(en, q));
+            // D'autres phrases marchent aussi, dans les deux langues.
+            let noms = || [c.titre.as_str(), fr].into_iter().chain(autres_noms(fr).iter().copied());
+            let score = |q: &str| noms().filter_map(|t| socle::fuzzy::score(t, q)).max();
             let s = score(q).or_else(|| score(&inv).map(|s| s - 400));
             if let Some(s) = s {
                 let bonus = c.cle.as_deref().map_or(0, |k| cx.appris.bonus(k));
                 let f = socle::fuzzy::fold(q.trim());
-                let clair = f.chars().count() >= 3 && [c.titre.as_str(), fr, en].iter().any(|t| socle::fuzzy::fold(t).starts_with(&f));
+                let clair = f.chars().count() >= 3 && noms().any(|t| socle::fuzzy::fold(t).starts_with(&f));
+                if c.arret() && !clair {
+                    continue; // il faut l'écrire
+                }
                 out.push((s + bonus + if clair { 50 } else { -COMMANDE_VAGUE }, c, Lien::Autre));
             }
         }
@@ -443,7 +518,7 @@ fn chercher(q: &str, cx: &Ctx, seulement: Option<Genre>, limit: usize) -> Vec<(i
     if inv != q && out.iter().all(|(s, r, _)| *s < 1500 && !r.cle.as_deref().is_some_and(|c| c.starts_with("ms-settings:"))) {
         for h in cx.index.search(&inv, limit * 2) {
             let it = &cx.items[h.index];
-            if h.score >= 1600 && seulement.is_none_or(|g| g == it.genre) && vus.insert(h.index) {
+            if h.score >= 1600 && seulement.is_none_or(|g| g == it.genre) && vus.insert(h.index) && !cx.masques.contains(&it.cible) {
                 out.push((h.score + cx.appris.bonus(&it.cible) - 400, item_res(it, cx.apps), Lien::Autre));
             }
         }
@@ -465,7 +540,7 @@ fn trier<L>(mut v: Vec<(i32, Res, L)>, q: &str, cx: &Ctx) -> Vec<(Res, L)> {
 }
 
 /// Actions sur le texte sélectionné dans l'app au premier plan.
-fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
+pub fn selection(sel: &str, taux: &calc::Rates) -> Vec<Res> {
     let court: String = sel.chars().take(40).collect::<String>().replace(['\n', '\r'], " ");
     let court = if sel.chars().count() > 40 { format!("{court}…") } else { court };
     let mut v = vec![];
@@ -478,7 +553,7 @@ fn selection(sel: &str, cx: &Ctx) -> Vec<Res> {
     if reseau || t.len() > 2 && t.as_bytes().get(1) == Some(&b':') && std::path::Path::new(t).exists() {
         v.push(Res::new(Ico::Dossier, tr!("Ouvrir le chemin"), &court, Action::Ouvrir { cible: t.to_string(), args: None, dossier: None }));
     }
-    if let Some(c) = calc::eval(t, cx.taux) {
+    if let Some(c) = calc::eval(t, taux) {
         v.push(Res::new(Ico::Calc, c.display.clone(), court.as_str(), Action::Copier(c.copy.clone())));
     }
     if (t.starts_with('{') || t.starts_with('[')) && let Ok(j) = serde_json::from_str::<serde_json::Value>(t) {
@@ -505,21 +580,20 @@ const EN_LIGNE: &str = "https://";
 /// Actions sur la sélection qui répondent à la requête. Celles qui envoient le texte en ligne ne se
 /// proposent qu'à partir de trois lettres du début de leur nom (ou « web »), et derrière une appli
 /// qui répond aussi bien.
-fn selection_pour(sel: &str, q: &str, cx: &Ctx) -> Vec<(i32, Res, Lien)> {
+fn selection_pour(sel: &[Res], q: &str) -> Vec<(i32, Res, Lien)> {
     let f = socle::fuzzy::fold(q.trim());
     let demande = |titre: &str| {
         let premier = f.split(' ').next().unwrap_or("");
         f == "web" || premier.chars().count() >= 3 && socle::fuzzy::fold(titre).starts_with(premier) && crate::app::mots_commencent(titre, q)
     };
-    selection(sel, cx)
-        .into_iter()
+    sel.iter()
         .filter_map(|r| {
             let envoie = r.ico == Ico::Web && r.titre != tr!("Ouvrir le lien");
             if envoie && !demande(&r.titre) {
                 return None;
             }
             let s = socle::fuzzy::score(&r.titre, q)?;
-            Some((if envoie { s - 500 } else { s }, r, Lien::Autre))
+            Some((if envoie { s - 500 } else { s }, r.clone(), Lien::Autre))
         })
         .collect()
 }
@@ -527,7 +601,8 @@ fn selection_pour(sel: &str, q: &str, cx: &Ctx) -> Vec<(i32, Res, Lien)> {
 /// Résultats pour une requête, et le travail lent à lancer.
 pub fn requete(q: &str, cx: &Ctx) -> (Vec<Res>, Vec<Req>) {
     let mut reqs = vec![];
-    let r = requete_(q, cx, &mut reqs);
+    let mut r = requete_(q, cx, &mut reqs);
+    r.retain(|r| r.cle.as_ref().is_none_or(|c| !cx.masques.contains(c)));
     (r, reqs)
 }
 
@@ -567,7 +642,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
         return aide(cx, usize::MAX, 0);
     }
     if q.is_empty() {
-        let mut v = cx.sel.map(|s| selection(s, cx)).unwrap_or_default();
+        let mut v = cx.sel.unwrap_or_default().to_vec();
         for r in v.iter_mut() {
             r.section = Some(tr!("Texte sélectionné").into());
         }
@@ -579,7 +654,7 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
             v.push(r);
         }
         // Récents et fréquents.
-        let mut top: Vec<(i32, &Item)> = cx.items.iter().map(|i| (cx.appris.bonus(&i.cible), i)).filter(|x| x.0 > 0).collect();
+        let mut top: Vec<(i32, &Item)> = cx.items.iter().filter(|i| !cx.masques.contains(&i.cible)).map(|i| (cx.appris.bonus(&i.cible), i)).filter(|x| x.0 > 0).collect();
         top.sort_by(|a, b| b.0.cmp(&a.0));
         v.extend(top.into_iter().take(7).map(|(_, i)| {
             let mut r = item_res(i, cx.apps);
@@ -615,7 +690,9 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     if !mot.is_empty() {
         let attend = !reqs.is_empty();
         let t = socle::fuzzy::fold(&tete);
-        let (vides, utiles) = if mot.iter().all(|r| r.action == Action::Rien) { (mot, vec![]) } else { (vec![], mot) };
+        // « projet zomboid » sans dossier de projets : le choisir n'est pas une réponse non plus
+        let vide = |r: &Res| r.action == Action::Rien || !reste.is_empty() && r.action == Action::Sys(Sys::Apparence("apparence.ouvrir".into()));
+        let (vides, utiles) = if mot.iter().all(vide) { (mot, vec![]) } else { (vec![], mot) };
         // Une appli qui porte tous les mots tapés d'abord, puis le mot clair, puis le reste. Une
         // ligne vide (« Aucune ») ne se montre que s'il n'y a rien d'autre.
         let (mut v, autres): (Vec<_>, Vec<_>) = general(q, brut, cx, reqs, !matches!(t.as_str(), "convertir" | "convert")).into_iter().partition(|x| x.1 == Lien::Nom && a_espace && t != "+");
@@ -707,6 +784,9 @@ fn requete_(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
 /// fichiers (en fond).
 fn general(q: &str, brut: &str, cx: &Ctx, reqs: &mut Vec<Req>, fichiers: bool) -> Vec<(Res, Lien)> {
     let mut v = vec![];
+    if let Some((date, ecart)) = crate::dates::eval(q, crate::dates::aujourdhui(), socle::i18n::current() == "en") {
+        v.push((Res::new(Ico::Calc, date.clone(), ecart, Action::Copier(date)), Lien::Autre));
+    }
     if let Some(c) = calc::eval(q, cx.taux) {
         let mut r = Res::new(Ico::Calc, c.display.clone(), "", Action::Copier(c.copy.clone()));
         r.couleur = c.color;
@@ -714,7 +794,7 @@ fn general(q: &str, brut: &str, cx: &Ctx, reqs: &mut Vec<Req>, fichiers: bool) -
     }
     let mut tout = chercher(q, cx, None, 8);
     if let Some(s) = cx.sel {
-        tout.extend(selection_pour(s, q, cx));
+        tout.extend(selection_pour(s, q));
     }
     v.extend(trier(tout, q, cx).into_iter().take(8));
     // Fichiers et dossiers : en fond, après le reste.
@@ -1099,8 +1179,9 @@ fn fenetres(q: &str, cx: &Ctx, reqs: &mut Vec<Req>) -> Vec<Res> {
     s.into_iter().map(|x| x.1).collect()
 }
 
-/// Ce qu'on peut faire d'un résultat (Ctrl+K ou →).
-pub fn actions_de(r: &Res, apps: &Apps, epingle: bool) -> Vec<Res> {
+/// Ce qu'on peut faire d'un résultat (Ctrl+K ou →). `appli` : il est dans la liste des applis et
+/// jeux, avec son nom court s'il en a un.
+pub fn actions_de(r: &Res, apps: &Apps, epingle: bool, appli: Option<Option<&str>>) -> Vec<Res> {
     if r.action == Action::Rien {
         return vec![];
     }
@@ -1135,8 +1216,15 @@ pub fn actions_de(r: &Res, apps: &Apps, epingle: bool) -> Vec<Res> {
             p(Ico::Copier, tr!("Copier l'adresse"), Action::Copier(cible.clone()));
         }
     }
-    if !matches!(r.action, Action::Fenetre { .. }) {
+    if !matches!(r.action, Action::Fenetre { .. }) && !r.arret() {
         p(Ico::Commande, if epingle { tr!("Désépingler") } else { tr!("Épingler") }, Action::Epingler);
+    }
+    if let Some(nom) = appli {
+        let t = nom.map_or_else(|| tr!("Nom court…").to_string(), |n| tr!("Nom court : {n}", n = n));
+        p(Ico::Commande, &t, Action::NomCourt);
+    }
+    if appli.is_some() || matches!((&r.action, &r.cle), (Action::Ouvrir { cible, args: None, .. }, Some(c)) if c == cible) {
+        p(Ico::Commande, tr!("Ne plus proposer"), Action::Masquer);
     }
     let section = format!("{} · {}", tr!("Actions"), r.titre);
     for x in v.iter_mut() {
@@ -1343,6 +1431,8 @@ mod tests {
         snippets_clip: Vec<SnippetClip>,
         espaces: Vec<Espace>,
         mots: Vec<crate::mots::Mot>,
+        noms: BTreeMap<String, String>,
+        masques: Vec<String>,
         projets: Vec<PathBuf>,
         apps: Apps,
         asyncs: HashMap<Req, Vec<Res>>,
@@ -1358,11 +1448,11 @@ mod tests {
         let index = socle::fuzzy::Index::from_iter(items.iter().map(|i| i.nom.as_str()));
         let mut snippets = BTreeMap::new();
         snippets.insert("mail".to_string(), "moi@exemple.fr".to_string());
-        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], espaces: vec![], mots: crate::mots::defaut(), projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
+        Monde { items, index, appris: Appris::default(), taux: calc::Rates::default(), snippets, snippets_clip: vec![], espaces: vec![], mots: crate::mots::defaut(), noms: BTreeMap::new(), masques: vec![], projets: vec![PathBuf::from("C:\\Dev\\lanceur"), PathBuf::from("C:\\Dev\\vigie")], apps: Apps::default(), asyncs: HashMap::new() }
     }
 
     fn cx<'a>(m: &'a Monde, derniere: Option<&'a Res>) -> Ctx<'a> {
-        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, espaces: &m.espaces, mots: &m.mots, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
+        Ctx { items: &m.items, index: &m.index, appris: &m.appris, taux: &m.taux, snippets: &m.snippets, snippets_clip: &m.snippets_clip, espaces: &m.espaces, mots: &m.mots, noms: &m.noms, masques: &m.masques, projets: &m.projets, apps: &m.apps, sel: None, derniere, asyncs: &m.asyncs }
     }
 
     #[test]
@@ -1453,7 +1543,8 @@ mod tests {
     fn selection_json() {
         let m = monde();
         let mut c = cx(&m, None);
-        c.sel = Some("{\"a\":1}");
+        let json = selection("{\"a\":1}", &m.taux);
+        c.sel = Some(&json);
         let (r, _) = requete("", &c);
         assert!(r.iter().any(|x| x.titre.starts_with("JSON : formater")));
         assert!(r.iter().any(|x| x.titre == "Traduire en français"));
@@ -1529,7 +1620,7 @@ mod tests {
         assert!(r.len() == 1 && r[0].action == Action::Rien);
         let (r, _) = requete("fenetre ", &cx(&m, None));
         assert_eq!(r.iter().filter(|x| matches!(x.action, Action::Fenetre { .. })).count(), 2);
-        let a = actions_de(&r[0], &m.apps, false);
+        let a = actions_de(&r[0], &m.apps, false, None);
         assert!(a.iter().any(|x| matches!(x.action, Action::FermerFenetre { .. })) && a.iter().all(|x| x.action != Action::Epingler));
     }
 
@@ -1537,7 +1628,7 @@ mod tests {
     fn menu_d_actions_selon_le_resultat() {
         let mut apps = Apps::default();
         let o = |ico, c: &str| Res::new(ico, "X", "", Action::Ouvrir { cible: c.into(), args: None, dossier: None });
-        let noms = |r: &Res, a: &Apps| actions_de(r, a, false).into_iter().map(|x| x.titre).collect::<Vec<_>>();
+        let noms = |r: &Res, a: &Apps| actions_de(r, a, false, None).into_iter().map(|x| x.titre).collect::<Vec<_>>();
         assert_eq!(noms(&o(Ico::App, r"C:\x\a.lnk"), &apps), ["Ouvrir", "Nouvelle instance", "Administrateur", "Afficher dans l'Explorateur", "Copier le chemin", "Épingler"]);
         apps.files = Some(r"C:\f\Files.exe".into());
         assert_eq!(noms(&o(Ico::Fichier, r"C:\x\a.txt"), &apps), ["Ouvrir", "Afficher dans Files", "Copier le chemin", "Ouvrir avec…", "Épingler"]);
@@ -1545,7 +1636,7 @@ mod tests {
         assert_eq!(noms(&o(Ico::App, r"shell:AppsFolder\F!A"), &apps), ["Ouvrir", "Nouvelle instance", "Épingler"]);
         assert_eq!(noms(&o(Ico::Web, "https://exemple.fr"), &apps), ["Ouvrir", "Copier l'adresse", "Épingler"]);
         assert!(noms(&Res::new(Ico::App, "X", "", Action::Rien), &apps).is_empty());
-        assert!(actions_de(&commandes(&apps)[1], &apps, false)[0].confirmer, "la veille demande toujours confirmation");
+        assert!(actions_de(&commandes(&apps)[1], &apps, false, None)[0].confirmer, "la veille demande toujours confirmation");
     }
 
     #[test]
@@ -1570,7 +1661,8 @@ mod tests {
     fn texte_selectionne_jamais_envoye_sans_le_vouloir() {
         let mut m = monde();
         let sel = "mot de passe du serveur";
-        let liste = |m: &Monde, q: &str| requete(q, &Ctx { sel: Some(sel), ..cx(m, None) }).0;
+        let sel = selection(sel, &m.taux);
+        let liste = |m: &Monde, q: &str| requete(q, &Ctx { sel: Some(&sel), ..cx(m, None) }).0;
         let envoie = |r: &Res| matches!(&r.action, Action::Ouvrir { cible, .. } if cible.starts_with("https://"));
         for q in ["c", "ch", "tr", "we", "su", "sur"] {
             assert!(liste(&m, q).iter().all(|r| !envoie(r)), "{q}");

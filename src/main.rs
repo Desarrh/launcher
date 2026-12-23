@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod bascule;
 mod calc;
+mod dates;
 mod demenagement;
 mod espace;
 mod fenetres;
@@ -57,7 +58,7 @@ struct Runner {
     ctx: egui::Context,
     gfx: Option<Gfx>,
     app: Option<app::App>,
-    init: Option<(app::Settings, app::Donnees)>,
+    init: Option<(app::Settings, Option<app::Donnees>)>,
     next_repaint: Option<Instant>,
     /// Dernier passage de la recherche de mise à jour, barre cachée.
     maj_a: Instant,
@@ -614,6 +615,11 @@ impl ApplicationHandler<Evt> for Runner {
                     app.set_demarrage(on);
                 }
             }
+            Evt::Fond(fond::Fond::Silence(l)) => {
+                if let Some(app) = self.app.as_mut() {
+                    app.set_silence(l);
+                }
+            }
             Evt::Fond(fond::Fond::MiseAJour) => {
                 if let Some(app) = self.app.as_mut() {
                     app.maj_installer();
@@ -742,7 +748,8 @@ fn main() {
     if !socle::testmode::enabled() && !cfg!(debug_assertions) {
         let _ = fond::autostart_set(settings.demarrage);
     }
-    let donnees = app::charger(false);
+    // Les applis et les jeux se lisent en fond : le raccourci répond dès l'ouverture de session.
+    let donnees = app::donnees_test();
 
     let Ok(event_loop) = EventLoop::<Evt>::with_user_event().build() else { return };
     let proxy = event_loop.create_proxy();
@@ -753,6 +760,7 @@ fn main() {
     });
     let mut erreur = None;
     // Règle n° 0 : en mode test, ni raccourci global ni icône de notification.
+    fond::taire(&settings.silence);
     if !socle::testmode::enabled() {
         let p = std::sync::Mutex::new(proxy.clone());
         let rx = fond::start(

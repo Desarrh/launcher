@@ -227,14 +227,18 @@ fn vdf<'a>(txt: &'a str, cle: &str) -> impl Iterator<Item = String> + 'a {
     })
 }
 
-fn steam(v: &mut Vec<Item>) {
+fn bibliotheques_steam() -> Vec<PathBuf> {
     let racine = steam_path().unwrap_or_else(|| PathBuf::from("C:\\Program Files (x86)\\Steam"));
     let mut libs = vec![racine.clone()];
     if let Ok(t) = std::fs::read_to_string(racine.join("steamapps\\libraryfolders.vdf")) {
         libs.extend(vdf(&t, "path").map(PathBuf::from));
     }
     libs.dedup();
-    for lib in libs {
+    libs
+}
+
+fn steam(v: &mut Vec<Item>) {
+    for lib in bibliotheques_steam() {
         let Ok(rd) = std::fs::read_dir(lib.join("steamapps")) else { continue };
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
@@ -249,6 +253,60 @@ fn steam(v: &mut Vec<Item>) {
             let img = img_jeu(&format!("steam-{id}"), id.parse().ok(), "");
             v.push(Item { genre: Genre::Jeu, nom, cible: format!("steam://rungameid/{id}"), detail: "Steam".into(), img, id: None });
         }
+    }
+}
+
+/// Tout ce dont dépend la liste (applis, jeux, projets) : date et taille des dossiers et fichiers
+/// lus. Pareille : rien n'a été installé ni retiré, inutile de tout relire.
+pub fn empreinte(apps: &crate::moteur::Apps) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    apps.hash(&mut h);
+    let mut noter = |p: PathBuf| {
+        let m = std::fs::metadata(&p).ok();
+        (p, m.as_ref().map(|m| (m.len(), m.modified().ok()))).hash(&mut h);
+    };
+    fn dossiers(d: PathBuf, depth: u32, noter: &mut dyn FnMut(PathBuf)) {
+        if depth < 5 {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+                dossiers(e.path(), depth + 1, noter);
+            }
+        }
+        noter(d);
+    }
+    for d in ["APPDATA", "ProgramData"].into_iter().filter_map(env) {
+        dossiers(d.join("Microsoft\\Windows\\Start Menu\\Programs"), 0, &mut noter);
+    }
+    if let Some(r) = racine_dev() {
+        for e in std::fs::read_dir(&r).into_iter().flatten().flatten() {
+            noter(e.path().join("dist"));
+        }
+        noter(r.join("Launcher\\src-tauri\\target\\release\\Ultimate.exe"));
+    }
+    noter(env("APPDATA").unwrap_or_default().join("dev.local.launcher\\library.json"));
+    for d in bibliotheques_steam() {
+        noter(d.join("steamapps"));
+    }
+    noter(env("ProgramData").unwrap_or_default().join("Epic\\EpicGamesLauncher\\Data\\Manifests"));
+    dossier_projets().into_iter().for_each(&mut noter);
+    applis_store_le().hash(&mut h);
+    h.finish()
+}
+
+/// Dernière installation ou suppression d'une appli du Microsoft Store (date de la clé qui les liste).
+fn applis_store_le() -> Option<u64> {
+    use windows_sys::Win32::System::Registry::*;
+    let cle: Vec<u16> = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\0".encode_utf16().collect();
+    unsafe {
+        let mut k: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, cle.as_ptr(), 0, KEY_QUERY_VALUE, &mut k) != 0 {
+            return None;
+        }
+        let mut t = std::mem::zeroed::<windows_sys::Win32::Foundation::FILETIME>();
+        let (rien, zero) = (std::ptr::null_mut::<u32>, std::ptr::null_mut());
+        let r = RegQueryInfoKeyW(k, zero, rien(), rien(), rien(), rien(), rien(), rien(), rien(), rien(), rien(), &mut t);
+        RegCloseKey(k);
+        (r == 0).then_some((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64)
     }
 }
 
@@ -318,8 +376,10 @@ fn exclu(nom: &str) -> bool {
 }
 
 pub struct Fichiers {
+    /// Noms repliés (minuscules, sans accents).
     pub index: socle::fuzzy::Index,
-    /// Noms bout à bout (une seule allocation) et leur début ; n + 1 valeurs.
+    /// Noms bout à bout (une seule allocation) et leur début ; n + 1 valeurs. Vide : le nom est
+    /// celui de l'index (tout en minuscules, sans accent).
     noms: String,
     debuts: Vec<u32>,
     /// Parent dans `noms` (u32::MAX = racine : le nom est alors un chemin complet).
@@ -332,8 +392,10 @@ impl Fichiers {
         self.parent.len()
     }
     pub fn nom(&self, i: usize) -> &str {
-        &self.noms[self.debuts[i] as usize..self.debuts[i + 1] as usize]
+        let (a, b) = (self.debuts[i] as usize, self.debuts[i + 1] as usize);
+        if a == b { self.index.folded(i) } else { &self.noms[a..b] }
     }
+
     pub fn chemin(&self, i: usize) -> PathBuf {
         let mut parts = vec![];
         let mut k = i as u32;
@@ -356,11 +418,22 @@ impl Fichiers {
     fn push(&mut self, nom: &str, parent: u32, dir: bool) -> u32 {
         // Fichiers : léger malus, les dossiers passent devant à score égal.
         self.index.push(nom, if dir { 20 } else { 0 });
-        self.noms.push_str(nom);
+        if self.index.folded(self.index.len() - 1) != nom {
+            self.noms.push_str(nom);
+        }
         self.debuts.push(self.noms.len() as u32);
         self.parent.push(parent);
         self.dossier.push(dir);
         (self.parent.len() - 1) as u32
+    }
+    /// Rend la place prise d'avance pendant la lecture (une copie de l'index a la taille juste).
+    fn tasser(mut self) -> Self {
+        self.index = self.index.clone();
+        self.noms.shrink_to_fit();
+        self.debuts.shrink_to_fit();
+        self.parent.shrink_to_fit();
+        self.dossier.shrink_to_fit();
+        self
     }
     fn vide() -> Self {
         Fichiers { index: socle::fuzzy::Index::new(), noms: String::new(), debuts: vec![0], parent: vec![], dossier: vec![] }
@@ -412,7 +485,7 @@ pub fn lire_explorateur(f: &Path) -> Option<Fichiers> {
         }
         map.push(out.push(nom, p, dir || parent == u32::MAX));
     }
-    Some(out)
+    Some(out.tasser())
 }
 
 /// Repli sans Explorateur : dossiers perso et projets, 8 niveaux, 300 000 entrées au plus.
@@ -429,7 +502,7 @@ pub fn parcourir() -> Fichiers {
         let id = out.push(&r.to_string_lossy(), u32::MAX, true);
         marcher(&r, id, 0, &mut out);
     }
-    out
+    out.tasser()
 }
 
 fn marcher(d: &Path, id: u32, depth: u32, out: &mut Fichiers) {
@@ -525,6 +598,20 @@ mod tests {
         std::fs::write(&f, b"EXPLIDX2\xff\xff\xff\xff").unwrap();
         assert!(lire_explorateur(&f).is_none());
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Un nom déjà en minuscules et sans accent n'est gardé qu'une fois.
+    #[test]
+    fn noms_gardes_une_seule_fois() {
+        let mut fx = Fichiers::vide();
+        let racine = fx.push("D:", u32::MAX, true);
+        for n in ["Rapport été.pdf", "notes.txt", "photo.jpg"] {
+            fx.push(n, racine, false);
+        }
+        let fx = fx.tasser();
+        assert_eq!((1..4).map(|i| fx.nom(i)).collect::<Vec<_>>(), ["Rapport été.pdf", "notes.txt", "photo.jpg"]);
+        assert_eq!(fx.noms, "D:Rapport été.pdf");
+        assert_eq!(fx.chemin(fx.index.search("notes", 1)[0].index), PathBuf::from("D:\\notes.txt"));
     }
 
     #[test]

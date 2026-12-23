@@ -60,6 +60,10 @@ const BANDEAU_MAJ: f32 = 132.0;
 /// trop bas pour elle (voir `liste_max`).
 const LISTE_MAX: f32 = 470.0;
 const LISTE_MIN: f32 = 150.0;
+/// Pause de la frappe avant de lancer un programme pour le texte tapé (Clip, Tasks).
+const PAUSE_FRAPPE: Duration = Duration::from_millis(120);
+/// Icônes gardées en mémoire.
+const ICONES_MAX: usize = 300;
 
 /// Fenêtre de la barre la plus haute (points) : la capture du bureau la couvre.
 pub fn fenetre_max() -> (f32, f32) {
@@ -244,6 +248,15 @@ pub struct Settings {
     /// Dossier des projets (`d <projet>`, accueil). Vide : celui qui contient les applis.
     #[serde(default)]
     pub projets: String,
+    /// Noms courts (Ctrl+K) : ce qu'on tape → clé de l'appli.
+    #[serde(default)]
+    pub noms: BTreeMap<String, String>,
+    /// Clés à ne plus proposer (Ctrl+K).
+    #[serde(default)]
+    pub masques: Vec<String>,
+    /// Applis où le raccourci n'ouvre pas la barre (menu de l'icône) : chemins en minuscules.
+    #[serde(default)]
+    pub silence: Vec<String>,
     /// Fichier fautif ou lu en partie (voir `lecture.rs`).
     #[serde(skip)]
     pub lecture: crate::lecture::Etat,
@@ -253,7 +266,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut(), projets: String::new(), lecture: Default::default() }
+        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut(), projets: String::new(), noms: BTreeMap::new(), masques: vec![], silence: vec![], lecture: Default::default() }
     }
 }
 
@@ -274,6 +287,7 @@ impl Settings {
 }
 
 /// Ce qui se lit lentement (apps, jeux, projets, apps maison, taux).
+#[derive(Default)]
 pub struct Donnees {
     pub items: Vec<Item>,
     pub index: socle::fuzzy::Index,
@@ -298,12 +312,13 @@ pub fn charger(complet: bool) -> Donnees {
     if std::env::var_os("LANCEUR_MESURE").is_some() {
         eprintln!("détection des applis : {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
     }
+    crate::fond::connaitre_jeux(&items);
     Donnees { items, index, projets: sources::projets(), apps, taux: integr::taux(complet) }
 }
 
 /// Mode test : `LANCEUR_DONNEES=<fichier.json>` (`items`, `projets`) remplace les apps, jeux,
 /// projets et fichiers de la machine : captures sans aucune donnée réelle.
-fn donnees_test() -> Option<Donnees> {
+pub fn donnees_test() -> Option<Donnees> {
     #[derive(Deserialize)]
     struct T {
         items: Vec<Item>,
@@ -339,6 +354,21 @@ fn donnees_test() -> Option<Donnees> {
     Some(Donnees { items: t.items, index, projets: t.projets, apps, taux: Default::default() })
 }
 
+/// Ce dont dépend le fond de la barre (`App::fond_pret`).
+#[derive(PartialEq)]
+struct CleFond {
+    taille: (usize, usize, [i32; 5]),
+    ppp: f32,
+    sombre: bool,
+    uni: [u32; 2],
+    capture: Option<(u64, u32)>,
+    net: bool,
+    /// Verre voulu, verre affiché.
+    verre: [Option<CleVerre>; 2],
+    image: Option<u64>,
+    vitre: [i32; 4],
+}
+
 /// Clé d'un verre préparé à partir de la capture : refait quand l'un de ces réglages change.
 #[derive(Clone, Debug, PartialEq)]
 struct CleVerre {
@@ -354,6 +384,8 @@ struct Menu {
     q: String,
     prefixe: Option<String>,
     i: usize,
+    /// « Nom court… » choisi : la saisie est ce nom.
+    nom: bool,
 }
 
 enum MsgVerre {
@@ -401,7 +433,8 @@ impl Bilan {
 
 enum Evt {
     BilanChiffres(Option<[Option<u32>; 3]>),
-    Donnees(Arc<Donnees>),
+    /// Avec l'empreinte de ce qui a été lu (absente : lecture partielle du démarrage).
+    Donnees(Arc<Donnees>, Option<u64>),
     Fichiers(Arc<Fichiers>, Option<std::time::SystemTime>),
     Async(Req, Vec<Res>),
     Fait(Result<Option<String>, String>),
@@ -442,7 +475,10 @@ pub struct App {
     pub s: Settings,
     saver: socle::settings::Saver,
     d: Arc<Donnees>,
+    /// Les applis ont été lues au moins une fois.
+    charge: bool,
     charge_le: Instant,
+    empreinte: Option<u64>,
     fichiers: Option<Arc<Fichiers>>,
     fichiers_date: Option<std::time::SystemTime>,
     q: String,
@@ -450,7 +486,10 @@ pub struct App {
     res: Vec<Res>,
     i: usize,
     confirm: Option<usize>,
-    sel: Option<String>,
+    /// Quand la confirmation a été demandée.
+    demande_le: Instant,
+    /// Texte sélectionné, et ses actions prêtes.
+    sel: Option<(String, Vec<Res>)>,
     msg: Option<(String, bool)>,
     /// Message déjà dessiné : il ne revient pas à l'ouverture suivante.
     msg_montre: Option<String>,
@@ -458,6 +497,10 @@ pub struct App {
     reglages_vus: Option<(std::time::SystemTime, u64)>,
     asyncs: HashMap<Req, Vec<Res>>,
     en_cours: HashSet<Req>,
+    /// Programmes à lancer pour le texte tapé, à la première pause de la frappe.
+    differes: Option<(Instant, Vec<Req>)>,
+    /// Numéro de la dernière recherche de fichiers : les précédentes s'arrêtent.
+    recherche: Arc<std::sync::atomic::AtomicU64>,
     tx: Sender<Evt>,
     rx: Receiver<Evt>,
     /// Mises à jour (socle) : recherche, installation, pastille, bandeau.
@@ -529,6 +572,8 @@ pub struct App {
     barre_px: [i32; 5],
     /// Ombre de la barre (opacité par pixel), pour cette taille de fenêtre et cette barre.
     ombre: Option<((usize, usize, [i32; 5]), Vec<u8>)>,
+    /// Bureau, ombre et verre déjà composés : recopiés tels quels tant que rien n'y change.
+    fond_pret: Option<(CleFond, Vec<u32>)>,
     /// Raccourci (barre ou accueil) demandé au thread du fond (lu par la boucle principale).
     pub raccourci_change: Option<(crate::fond::Cible, String)>,
     /// Un raccourci est en cours de saisie dans les réglages : les raccourcis globaux et les
@@ -539,6 +584,8 @@ pub struct App {
     /// Une capture est en cours d'usage (fenêtre ouverte) ; zone de la fenêtre de la barre.
     capture_active: bool,
     zone: (i32, i32, u32, u32),
+    /// L'écran de la barre (origine et taille).
+    ecran: (i32, i32, u32, u32),
     /// Dernier verre de l'accueil, gardé fenêtre cachée (déjà très flou) : l'accueil s'ouvre
     /// tout de suite avec lui, le verre frais le remplace dès qu'il est prêt.
     dernier_accueil: Option<(CleVerre, Arc<Calques>)>,
@@ -547,7 +594,8 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, s: Settings, d: Donnees) -> App {
+    /// `d` absent : les applis se lisent en fond.
+    pub fn new(ctx: &egui::Context, s: Settings, d: Option<Donnees>) -> App {
         socle::theme::install_fonts_with(ctx, socle::theme::FontOptions { bold: true, ..Default::default() });
         let mut hab = Habillage::new(ctx, socle::theme::identite::LANCEUR, s.apparence.clone(), socle::theme::system_dark(ctx));
         if socle::testmode::enabled() {
@@ -582,14 +630,15 @@ impl App {
                 }
             });
         }
-        crate::fond::connaitre_jeux(&d.items);
         let mut app = App {
             ctx: ctx.clone(),
             pal,
             s,
             saver: socle::settings::Saver::debounced(Duration::from_millis(400), Duration::from_secs(3)),
-            d: Arc::new(d),
+            charge: d.is_some(),
+            d: Arc::new(d.unwrap_or_default()),
             charge_le: Instant::now(),
+            empreinte: None,
             fichiers: None,
             fichiers_date: None,
             q: String::new(),
@@ -597,12 +646,15 @@ impl App {
             res: vec![],
             i: 0,
             confirm: None,
+            demande_le: Instant::now(),
             sel: None,
             msg: socle::crash::pending_toast(app(), "Launcher").map(|m| (m, true)),
             msg_montre: None,
             reglages_vus: Self::date_reglages(),
             asyncs: HashMap::new(),
             en_cours: HashSet::new(),
+            differes: None,
+            recherche: Default::default(),
             tx,
             rx,
             maj: socle::ui::maj::MiseAJour::new(UPDATER.clone(), maj0),
@@ -645,16 +697,18 @@ impl App {
             rx_verre,
             barre_px: [0; 5],
             ombre: None,
+            fond_pret: None,
             raccourci_change: None,
             en_capture: false,
             zoom_barre: 1.0,
             capture_active: false,
             zone: (0, 0, 0, 0),
+            ecran: (0, 0, 0, 0),
             dernier_accueil: None,
             voile: 0,
         };
         app.charger_fichiers();
-        app.recharger(); // applis du Store et taux de change du jour, en fond
+        app.premier_chargement();
         // Captures : `LANCEUR_MAJ=cours|echec` montre le bandeau de mise à jour sans rien télécharger.
         if socle::testmode::enabled() && let Ok(m) = std::env::var("LANCEUR_MAJ") {
             use socle::update::{Erreur, Etape, Etat, Release};
@@ -696,12 +750,17 @@ impl App {
     }
 
     fn fond(&self, f: impl FnOnce() -> Evt + Send + 'static) {
+        self.fond_si(move || Some(f()));
+    }
+
+    /// Comme `fond` ; `None` : rien à dire.
+    fn fond_si(&self, f: impl FnOnce() -> Option<Evt> + Send + 'static) {
         let (tx, c) = (self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            if let Ok(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+            if let Ok(Some(e)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
                 let _ = tx.send(e);
+                c.request_repaint();
             }
-            c.request_repaint();
         });
     }
 
@@ -732,17 +791,35 @@ impl App {
         });
     }
 
-    fn recharger(&mut self) {
+    /// Au démarrage : les applis tout de suite, puis ce qui est plus lent (Store, taux du jour).
+    fn premier_chargement(&mut self) {
+        if !self.charge {
+            self.fond(|| Evt::Donnees(Arc::new(charger(false)), None));
+        }
+        self.recharger(true);
+    }
+
+    /// Relit applis, jeux et projets ; sauf `force`, seulement si quelque chose a changé.
+    fn recharger(&mut self, force: bool) {
         self.charge_le = Instant::now();
-        self.fond(move || {
+        if socle::testmode::enabled() && std::env::var_os("LANCEUR_DONNEES").is_some() {
+            return; // captures : rien à relire
+        }
+        let avant = self.empreinte;
+        self.fond_si(move || {
             // la barre s'ouvre peut-être en ce moment : la lecture (dossier des applis du Store) attend qu'elle soit là
             std::thread::sleep(Duration::from_secs(2));
-            Evt::Donnees(Arc::new(charger(true)))
+            let e = sources::empreinte(&integr::detecter());
+            if !force && avant == Some(e) && !integr::taux_vieux() {
+                return None;
+            }
+            Some(Evt::Donnees(Arc::new(charger(true)), Some(e)))
         });
     }
 
     /// Ouverture par Alt+Espace : barre vide, sélection éventuelle, données rafraîchies si vieilles.
     pub fn ouvrir(&mut self, sel: Option<String>) {
+        self.recevoir(); // arrivé barre cachée
         // une erreur arrivée barre cachée se montre une fois
         let vu = self.msg_montre.take();
         self.msg = self.msg.take().filter(|m| m.1 && vu.as_ref() != Some(&m.0));
@@ -769,19 +846,27 @@ impl App {
                 self.fond(move || Evt::Async(Req::Bilan, integr::faire(&Req::Bilan, &apps)));
             }
         }
-        self.sel = sel.filter(|s| s.chars().count() <= 20_000);
+        self.sel = None;
+        if let Some(s) = sel.filter(|s| s.chars().count() <= 20_000) {
+            self.preparer_selection(s);
+        }
         self.asyncs.clear();
         self.focus = true;
         self.calculer();
         if self.charge_le.elapsed() > Duration::from_secs(600) {
-            self.recharger();
+            self.recharger(false);
         }
         self.charger_fichiers();
     }
 
     pub fn set_selection(&mut self, s: String) {
-        self.sel = Some(s);
+        self.preparer_selection(s);
         self.calculer();
+    }
+
+    fn preparer_selection(&mut self, s: String) {
+        let v = moteur::selection(&s, &self.d.taux);
+        self.sel = Some((s, v));
     }
 
     /// Texte complet de la requête (préfixe en puce + saisie).
@@ -889,7 +974,7 @@ impl App {
 
     /// Épingle ou désépingle un résultat (clic droit, Ctrl+P). L'ordre d'épinglage est gardé.
     fn basculer_epingle(&mut self, r: &Res) {
-        if matches!(r.action, Action::Rien | Action::Fenetre { .. }) || r.cle.as_deref() == Some("maj") {
+        if matches!(r.action, Action::Rien | Action::Fenetre { .. }) || r.arret() || r.cle.as_deref() == Some("maj") {
             return;
         }
         match self.epingle(r) {
@@ -941,8 +1026,14 @@ impl App {
     fn calculer(&mut self) {
         let t0 = Instant::now();
         let (mut res, reqs) = if let Some(m) = &self.menu {
-            let mut v = moteur::actions_de(&m.res, &self.d.apps, self.epingle(&m.res).is_some());
-            v.retain(|r| self.q.trim().is_empty() || mots_commencent(&r.titre, &self.q));
+            let v = if m.nom {
+                self.ligne_nom_court(&m.res).into_iter().collect()
+            } else {
+                let appli = m.res.cle.as_ref().filter(|c| self.d.items.iter().any(|i| i.cible == **c)).map(|c| self.nom_court(c));
+                let mut v = moteur::actions_de(&m.res, &self.d.apps, self.epingle(&m.res).is_some(), appli);
+                v.retain(|r| self.q.trim().is_empty() || mots_commencent(&r.titre, &self.q));
+                v
+            };
             (v, vec![])
         } else {
             let d = &self.d;
@@ -955,9 +1046,11 @@ impl App {
                 snippets_clip: &self.snippets_clip,
                 espaces: &self.s.espaces,
                 mots: &self.s.mots,
+                noms: &self.s.noms,
+                masques: &self.s.masques,
                 projets: &d.projets,
                 apps: &d.apps,
-                sel: self.sel.as_deref(),
+                sel: self.sel.as_ref().map(|s| s.1.as_slice()),
                 derniere: self.s.derniere.as_ref(),
                 asyncs: &self.asyncs,
             };
@@ -1023,6 +1116,7 @@ impl App {
         if self.q_calc.as_deref() != Some(texte.as_str()) {
             self.i = 0;
             self.confirm = None;
+            self.differes = None; // encore en train de taper, même si une espace ne change pas la demande
         }
         if std::env::var_os("LANCEUR_MESURE").is_some() {
             eprintln!("recherche « {texte} » : {:.2} ms", t0.elapsed().as_secs_f64() * 1000.0);
@@ -1037,58 +1131,126 @@ impl App {
             self.confirm = None;
         }
         self.res = res;
-        for r in reqs {
-            if !self.en_cours.insert(r.clone()) {
-                continue;
+        // un programme par lettre tapée, c'est trop : ceux qui dépendent du texte attendent une pause
+        let (lents, vifs): (Vec<Req>, Vec<Req>) = reqs.into_iter().partition(Req::attend_une_pause);
+        let lents: Vec<Req> = lents.into_iter().filter(|r| !self.en_cours.contains(r)).collect();
+        let avant = self.differes.take().filter(|d| d.1 == lents);
+        if !lents.is_empty() {
+            self.differes = Some((avant.map_or_else(Instant::now, |d| d.0), lents));
+            self.ctx.request_repaint_after(PAUSE_FRAPPE);
+        }
+        vifs.into_iter().for_each(|r| self.demander(r));
+    }
+
+    /// Lance un travail lent sur un thread, s'il n'est pas déjà en cours.
+    fn demander(&mut self, r: Req) {
+        if self.en_cours.contains(&r) {
+            return;
+        }
+        match &r {
+            Req::Fichiers(q) => {
+                use std::sync::atomic::Ordering::Relaxed;
+                let Some(fx) = self.fichiers.clone() else { return };
+                self.en_cours.retain(|r| !matches!(r, Req::Fichiers(_)));
+                self.en_cours.insert(r.clone());
+                let n = self.recherche.fetch_add(1, Relaxed) + 1;
+                let derniere = self.recherche.clone();
+                let (q, appris) = (q.clone(), self.s.appris.usage.clone());
+                self.fond_si(move || {
+                    let t0 = Instant::now();
+                    let trouves = fx.index.search(&q, 8);
+                    // une lettre est arrivée depuis : cette réponse chasserait la bonne
+                    if derniere.load(Relaxed) != n {
+                        return None;
+                    }
+                    let mut v: Vec<(i32, Res)> = trouves
+                        .into_iter()
+                        .map(|h| {
+                            let p = fx.chemin(h.index);
+                            let ps = p.to_string_lossy().into_owned();
+                            let dir = fx.dossier[h.index];
+                            let parent = p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                            let mut r = Res::new(if dir { Ico::Dossier } else { Ico::Fichier }, fx.nom(h.index), parent, Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }).cle(ps.clone());
+                            r.alt = Some(Action::Reveler(ps.clone()));
+                            r.img = Some(if crate::icones::icone_propre(&ps) {
+                                format!("p:{ps}")
+                            } else if dir {
+                                "t:/".to_string()
+                            } else {
+                                format!("t:{}", p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default())
+                            });
+                            let b = appris.get(&ps).map_or(0, |(n, _)| (*n).min(30) as i32 * 10);
+                            (h.score + b, r)
+                        })
+                        .collect();
+                    v.sort_by(|a, b| b.0.cmp(&a.0));
+                    if std::env::var_os("LANCEUR_MESURE").is_some() {
+                        eprintln!("fichiers « {q} » ({} entrées) : {:.1} ms", fx.len(), t0.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    Some(Evt::Async(r, v.into_iter().map(|x| x.1).collect()))
+                });
             }
-            match &r {
-                Req::Fichiers(q) => {
-                    let Some(fx) = self.fichiers.clone() else {
-                        self.en_cours.remove(&r);
-                        continue;
-                    };
-                    let (q, appris) = (q.clone(), self.s.appris.usage.clone());
-                    self.fond(move || {
-                        let t0 = Instant::now();
-                        let mut v: Vec<(i32, Res)> = fx
-                            .index
-                            .search(&q, 8)
-                            .into_iter()
-                            .map(|h| {
-                                let p = fx.chemin(h.index);
-                                let ps = p.to_string_lossy().into_owned();
-                                let dir = fx.dossier[h.index];
-                                let parent = p.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
-                                let mut r = Res::new(if dir { Ico::Dossier } else { Ico::Fichier }, fx.nom(h.index), parent, Action::Ouvrir { cible: ps.clone(), args: None, dossier: None }).cle(ps.clone());
-                                r.alt = Some(Action::Reveler(ps.clone()));
-                                r.img = Some(if crate::icones::icone_propre(&ps) {
-                                    format!("p:{ps}")
-                                } else if dir {
-                                    "t:/".to_string()
-                                } else {
-                                    format!("t:{}", p.extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default())
-                                });
-                                let b = appris.get(&ps).map_or(0, |(n, _)| (*n).min(30) as i32 * 10);
-                                (h.score + b, r)
-                            })
-                            .collect();
-                        v.sort_by(|a, b| b.0.cmp(&a.0));
-                        if std::env::var_os("LANCEUR_MESURE").is_some() {
-                            eprintln!("fichiers « {q} » ({} entrées) : {:.1} ms", fx.len(), t0.elapsed().as_secs_f64() * 1000.0);
-                        }
-                        Evt::Async(r, v.into_iter().map(|x| x.1).collect())
-                    });
-                }
-                Req::Fenetres => self.fond(move || Evt::Async(r, Self::fenetres_ouvertes())),
-                _ => {
-                    let apps = self.d.apps.clone();
-                    self.fond(move || {
-                        let v = integr::faire(&r, &apps);
-                        Evt::Async(r, v)
-                    });
-                }
+            Req::Fenetres => {
+                self.en_cours.insert(r.clone());
+                self.fond(move || Evt::Async(r, Self::fenetres_ouvertes()))
+            }
+            _ => {
+                self.en_cours.insert(r.clone());
+                let apps = self.d.apps.clone();
+                self.fond(move || {
+                    let v = integr::faire(&r, &apps);
+                    Evt::Async(r, v)
+                });
             }
         }
+    }
+
+    /// Nom court de cette appli, s'il y en a un.
+    fn nom_court(&self, cle: &str) -> Option<&str> {
+        self.s.noms.iter().find(|(_, c)| *c == cle).map(|(n, _)| n.as_str())
+    }
+
+    /// Ce que fera Entrée pendant la saisie d'un nom court (vide : retirer celui qu'il a).
+    fn ligne_nom_court(&self, r: &Res) -> Option<Res> {
+        let n = socle::fuzzy::fold(self.q.trim());
+        let t = match self.nom_court(r.cle.as_deref()?) {
+            Some(avant) if n.is_empty() => tr!("Retirer « {n} »", n = avant),
+            None if n.is_empty() => return None,
+            _ => format!("{n} → {}", r.titre),
+        };
+        let mut l = Res::new(Ico::Commande, t, "", Action::NomCourt);
+        l.section = Some(tr!("Nom court").into());
+        Some(l)
+    }
+
+    /// Enregistre le nom court tapé pour ce résultat, à la place du sien (vide : plus aucun).
+    fn enregistrer_nom_court(&mut self, r: &Res) {
+        let Some(c) = &r.cle else { return };
+        let n = socle::fuzzy::fold(self.q.trim());
+        self.s.noms.retain(|_, x| x != c);
+        if !n.is_empty() {
+            self.msg = Some((format!("{n} → {}", r.titre), false));
+            self.s.noms.insert(n, c.clone());
+        }
+        self.saver.touch();
+    }
+
+    /// Ne plus proposer ce résultat : oublié des habitudes, épingle et nom court compris.
+    fn masquer(&mut self, r: &Res) {
+        let Some(c) = &r.cle else { return };
+        self.s.appris.usage.remove(c);
+        self.s.appris.requetes.retain(|_, x| x != c);
+        self.s.noms.retain(|_, x| x != c);
+        self.s.epingles.retain(|x| x.cle.as_ref() != Some(c));
+        if self.s.derniere.as_ref().is_some_and(|d| d.cle.as_ref() == Some(c)) {
+            self.s.derniere = None;
+        }
+        if !self.s.masques.contains(c) {
+            self.s.masques.push(c.clone());
+        }
+        self.msg = Some((tr!("Masqué : {t}", t = r.titre), false));
+        self.vitrine = None;
+        self.saver.touch();
     }
 
     fn demander_icone(&mut self, k: String) {
@@ -1112,20 +1274,48 @@ impl App {
         if self.ctx.global_style().visuals.text_cursor.blink {
             self.ctx.all_styles_mut(|s| s.visuals.text_cursor.blink = false);
         }
+        self.recevoir();
+        if self.differes.as_ref().is_some_and(|d| d.0.elapsed() >= PAUSE_FRAPPE) {
+            self.differes.take().into_iter().flat_map(|d| d.1).for_each(|r| self.demander(r));
+        }
+        if self.affiche == 1 {
+            self.affiche = 2;
+        }
+        self.suivre_apparence();
+        self.tenir_verre();
+        if !self.s.lecture.gele && let Some(wait) = self.saver.tick(ecriture(), &self.s) {
+            self.ctx.request_repaint_after(wait);
+        }
+        if let Some(e) = self.saver.take_error() {
+            self.msg = Some((e, true));
+        }
+    }
+
+    /// Réponses des threads de fond.
+    fn recevoir(&mut self) {
         let mut changer = false;
         while let Ok(e) = self.rx.try_recv() {
             match e {
-                Evt::Donnees(d) => {
-                    crate::fond::connaitre_jeux(&d.items);
+                // lecture partielle du démarrage arrivée après la complète
+                Evt::Donnees(_, None) if self.empreinte.is_some() => {}
+                Evt::Donnees(d, empreinte) => {
                     self.d = d;
+                    self.charge = true;
+                    self.empreinte = empreinte;
                     self.vitrine = None;
+                    if let Some((s, _)) = self.sel.take() {
+                        self.preparer_selection(s); // les taux ont pu changer
+                    }
                     changer = true;
                 }
                 Evt::Fichiers(f, date) => {
                     self.fichiers = Some(f);
                     self.fichiers_date = date;
-                    self.asyncs.retain(|k, _| !matches!(k, Req::Fichiers(_)));
                     self.en_cours.retain(|k| !matches!(k, Req::Fichiers(_)));
+                    // la recherche affichée est refaite ; ses réponses restent jusqu'aux nouvelles
+                    if let Some(r) = self.asyncs.keys().find(|k| matches!(k, Req::Fichiers(_))).cloned() {
+                        self.demander(r);
+                    }
                     changer = true;
                 }
                 Evt::BilanChiffres(Some(c)) => {
@@ -1147,6 +1337,9 @@ impl App {
                 }
                 Evt::Icone(k, Some(i)) => {
                     let t = self.ctx.load_texture(&k, egui::ColorImage::from_rgba_unmultiplied([i.w as usize, i.h as usize], &i.rgba), egui::TextureOptions::LINEAR);
+                    if self.icones.len() >= ICONES_MAX {
+                        self.oublier_icones();
+                    }
                     self.icones.insert(k, Some(t));
                 }
                 Evt::Icone(k, None) => {
@@ -1227,23 +1420,20 @@ impl App {
         if changer {
             self.calculer();
         }
-        if self.affiche == 1 {
-            self.affiche = 2;
-        }
-        self.suivre_apparence();
-        self.tenir_verre();
-        if !self.s.lecture.gele && let Some(wait) = self.saver.tick(ecriture(), &self.s) {
-            self.ctx.request_repaint_after(wait);
-        }
-        if let Some(e) = self.saver.take_error() {
-            self.msg = Some((e, true));
-        }
+    }
+
+    /// Trop d'icônes en mémoire : seules celles qu'on voit restent, les autres se rechargent au besoin.
+    fn oublier_icones(&mut self) {
+        let vues: HashSet<&String> = self.res.iter().chain(self.vitrine.iter().flat_map(|v| v.resultats())).filter_map(|r| r.img.as_ref()).collect();
+        self.icones.retain(|k, t| t.is_none() || vues.contains(k));
     }
 
     pub fn flush(&mut self) {
         if !self.s.lecture.gele {
+            // changé à la main depuis la dernière lecture : la prochaine ouverture le relira
+            let vus = self.reglages_vus.is_some() && self.reglages_vus == Self::date_reglages();
             let _ = self.saver.flush(ecriture(), &self.s);
-            self.reglages_vus = Self::date_reglages();
+            self.reglages_vus = Self::date_reglages().filter(|_| vus);
         }
     }
 
@@ -1275,7 +1465,7 @@ impl App {
     fn changer_langue(&mut self) {
         langue(&self.s.langue);
         self.bilan = None;
-        self.recharger();
+        self.recharger(true);
     }
 
     /// settings.json se modifie à la main (snippets, mots, langue) : relu s'il a changé, avant
@@ -1304,7 +1494,7 @@ impl App {
             if s.projets != self.s.projets {
                 self.s.projets = s.projets;
                 sources::choisir_projets(&self.s.projets);
-                self.recharger();
+                self.recharger(true);
             }
             if s.langue != self.s.langue {
                 self.s.langue = s.langue;
@@ -1332,18 +1522,38 @@ impl App {
             return;
         }
         if (r.confirmer || fermer) && self.confirm != Some(i) {
+            self.demande_le = Instant::now();
             self.confirm = Some(i);
             self.msg = Some((if fermer && alt { tr!("Fermer {t} ?", t = r.titre) } else { tr!("{t} ?", t = r.titre) }, false));
+            return;
+        }
+        if self.trop_vite(&r) {
+            return;
+        }
+        if action == Action::NomCourt && let Some(m) = self.menu.as_mut().filter(|m| !m.nom) {
+            m.nom = true;
+            let avant = m.res.cle.clone();
+            self.q = avant.and_then(|c| self.nom_court(&c).map(String::from)).unwrap_or_default();
+            (self.focus, self.curseur_fin) = (true, true);
+            self.calculer();
             return;
         }
         self.confirmer_vu(r.confirmer);
         self.confirm = None;
         // Menu d'actions : c'est son résultat qui agit, appris sous la requête d'origine.
         if let Some(m) = self.menu.take() {
+            if action == Action::NomCourt {
+                self.enregistrer_nom_court(&m.res);
+            }
             (self.q, self.prefixe) = (m.q, m.prefixe);
             self.curseur_fin = true;
             if action == Action::Epingler {
                 self.basculer_epingle(&m.res);
+            } else if action == Action::Masquer {
+                self.masquer(&m.res);
+                self.calculer();
+            } else if action == Action::NomCourt {
+                self.calculer();
             } else {
                 self.calculer();
                 self.executer(m.res, action);
@@ -1352,6 +1562,11 @@ impl App {
         }
         self.executer(r, action);
         self.confirme_vu = false;
+    }
+
+    /// Éteindre ou redémarrer : un double-clic ou une touche qui rebondit ne vaut pas confirmation.
+    fn trop_vite(&self, r: &Res) -> bool {
+        r.arret() && self.demande_le.elapsed() < Duration::from_millis(400)
     }
 
     fn confirmer_vu(&mut self, vu: bool) {
@@ -1366,17 +1581,33 @@ impl App {
             _ => return false,
         };
         let Some(t) = self.s.historique.get(rang).cloned() else { return false };
+        self.montrer_rappel(rang, t);
+        true
+    }
+
+    /// Flèche bas juste après un rappel : la recherche plus récente. À la plus récente, la flèche
+    /// redescend dans les résultats.
+    fn rappeler_plus_recent(&mut self) -> bool {
+        let rang = match &self.rappel {
+            Some((k, t)) if *k > 0 && self.i == 0 && *t == self.texte() => k - 1,
+            _ => return false,
+        };
+        let Some(t) = self.s.historique.get(rang).cloned() else { return false };
+        self.montrer_rappel(rang, t);
+        true
+    }
+
+    fn montrer_rappel(&mut self, rang: usize, t: String) {
         (self.q, self.prefixe, self.curseur_fin) = (t, None, true);
         self.normaliser();
         self.rappel = Some((rang, self.texte()));
         self.calculer();
-        true
     }
 
     /// Ouvre le menu d'actions du résultat choisi.
     fn ouvrir_menu(&mut self) {
         let Some(r) = self.res.get(self.i).filter(|r| self.assistant.is_none() && r.action != Action::Rien && r.cle.as_deref() != Some("maj")) else { return };
-        self.menu = Some(Menu { res: r.clone(), q: std::mem::take(&mut self.q), prefixe: self.prefixe.take(), i: self.i });
+        self.menu = Some(Menu { res: r.clone(), q: std::mem::take(&mut self.q), prefixe: self.prefixe.take(), i: self.i, nom: false });
         self.msg = None;
         self.focus = true;
         self.calculer();
@@ -1512,14 +1743,14 @@ impl App {
 
     /// Exécute l'action d'un résultat (de la liste ou d'une carte de l'accueil).
     fn executer(&mut self, r: Res, action: Action) {
-        if !matches!(action, Action::Rien | Action::Remplir(_) | Action::Espace(moteur::CmdEspace::Assistant(_))) {
+        if !matches!(action, Action::Rien | Action::NomCourt | Action::Masquer | Action::Remplir(_) | Action::Espace(moteur::CmdEspace::Assistant(_))) {
             let t = self.texte();
             retenir_recherche(&mut self.s.historique, &t);
             self.saver.touch();
             (self.msg, self.msg_montre) = (None, None);
         }
         match &action {
-            Action::Rien | Action::Epingler => return,
+            Action::Rien | Action::Epingler | Action::NomCourt | Action::Masquer => return,
             Action::Fenetre { h, exe } => {
                 let (h, exe) = (*h, exe.clone());
                 self.cacher = true;
@@ -1542,7 +1773,7 @@ impl App {
                 return;
             }
             Action::Sys(Sys::Recharger) => {
-                self.recharger();
+                self.recharger(true);
                 self.fichiers_date = None;
                 self.fichiers = None;
                 self.charger_fichiers();
@@ -1636,11 +1867,12 @@ impl App {
         let mut asyncs = HashMap::new();
         let clip = integr::snippets_clip(&d.apps);
         for _ in 0..2 {
-            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, espaces: &s.espaces, mots: &s.mots, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
+            let cx = moteur::Ctx { items: &d.items, index: &d.index, appris: &s.appris, taux: &d.taux, snippets: &s.snippets, snippets_clip: &clip, espaces: &s.espaces, mots: &s.mots, noms: &s.noms, masques: &s.masques, projets: &d.projets, apps: &d.apps, sel: None, derniere: s.derniere.as_ref(), asyncs: &asyncs };
             let (res, reqs) = moteur::requete(q, &cx);
             let lent: Vec<Req> = reqs.into_iter().filter(|r| !matches!(r, Req::Fichiers(_))).collect();
             if lent.is_empty() || res.iter().any(|r| r.action != Action::Rien) {
-                let r = res.into_iter().find(|r| r.action != Action::Rien).ok_or_else(|| tr!("rien pour « {q} »", q = q))?;
+                // un bouton n'éteint l'ordinateur que s'il l'a demandé en toutes lettres
+                let r = res.into_iter().find(|r| r.action != Action::Rien && (!r.arret() || r.nomme(q))).ok_or_else(|| tr!("rien pour « {q} »", q = q))?;
                 if let Some(c) = &r.cle {
                     retenu.choix = Some((q.to_string(), c.clone()));
                 }
@@ -1694,7 +1926,8 @@ impl App {
         if epingler && n > 0 && let Some(r) = self.res.get(self.i).cloned() {
             self.basculer_epingle(&r);
         }
-        if bas && n > 0 {
+        if bas && !menu && self.rappeler_plus_recent() {
+        } else if bas && n > 0 {
             self.i = (self.i + 1) % n;
             self.confirm = None;
         }
@@ -1732,9 +1965,13 @@ impl App {
                 self.calculer();
             }
         }
-        if tab && n > 0 && !menu && let Some(r) = self.res.get(self.i) {
+        if tab && n > 0 && !menu && let Some(r) = self.res.get(self.i).filter(|r| r.completable()) {
             // Complète avec le titre (utile pour « d proj », « p jeu ») ; pour un projet, son seul nom.
-            let nom = r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre).to_string();
+            let nom = match &r.action {
+                // un calcul : son résultat, pour continuer avec
+                Action::Copier(v) if r.ico == Ico::Calc => crate::calc::a_la_frappe(v),
+                _ => r.cle.as_deref().and_then(|c| c.strip_prefix("dev:")).unwrap_or(&r.titre).to_string(),
+            };
             self.q = if self.prefixe.is_some() { format!("{nom} ") } else { nom };
             self.curseur_fin = true;
             self.calculer();
@@ -1813,6 +2050,43 @@ impl App {
             }
             return;
         }
+        let cle = self.cle_fond(capture, w, h);
+        if let Some((_, px)) = self.fond_pret.as_ref().filter(|f| f.0 == cle) {
+            buf[..w * h].copy_from_slice(px);
+            return;
+        }
+        self.composer_barre(buf, w, h, capture);
+        let mut px = self.fond_pret.take().map(|f| f.1).unwrap_or_default();
+        px.clear();
+        px.extend_from_slice(&buf[..w * h]);
+        self.fond_pret = Some((cle, px));
+    }
+
+    /// Tout ce dont dépend le fond de la barre.
+    fn cle_fond(&self, capture: bool, w: usize, h: usize) -> CleFond {
+        let p = self.hab.palette_base();
+        // image choisie : quelques points de son verre disent si elle a changé
+        let image = self.hab.calques().filter(|_| !capture && self.hab.avec_image()).map(|c| {
+            use std::hash::{Hash, Hasher};
+            let mut e = std::hash::DefaultHasher::new();
+            (c.vw, c.vh).hash(&mut e);
+            c.verre.iter().step_by(97).for_each(|p| p.hash(&mut e));
+            e.finish()
+        });
+        CleFond {
+            taille: (w, h, self.barre_px),
+            ppp: self.ctx.pixels_per_point(),
+            sombre: self.hab.sombre(),
+            uni: [p.clear_u32(), u32::from_be_bytes(p.surface.to_array())],
+            capture: capture.then_some((self.capture_n, self.voile)),
+            net: self.net.is_some(),
+            verre: [self.cle_verre(false), self.verre_barre.as_ref().map(|v| v.0.clone())],
+            image,
+            vitre: [self.vitre.ox, self.vitre.oy, self.vitre.mw as i32, self.vitre.mh as i32],
+        }
+    }
+
+    fn composer_barre(&mut self, buf: &mut [u32], w: usize, h: usize, capture: bool) {
         // bureau net
         match &self.net {
             Some(n) => {
@@ -1907,6 +2181,7 @@ impl App {
         self.capture_n += 1;
         self.capture_active = true;
         self.zone = zone;
+        self.ecran = ecran;
         self.ecran4 = None;
         self.ecran_plein = None;
         self.verre_barre = None;
@@ -1915,11 +2190,17 @@ impl App {
         let Some(net) = net else { return };
         let net = Arc::new(net);
         self.voile = self.voile_de(&net);
-        self.net = Some(net.clone());
+        self.net = Some(net);
         self.preparer_verre(false);
+    }
+
+    /// Passage de la barre à l'accueil : l'écran entier, lu avant que la fenêtre ne le couvre (la
+    /// zone de la barre vient de la capture prise à son ouverture).
+    fn capturer_ecran(&mut self) {
+        let Some(net) = self.net.clone().filter(|_| self.capture_active && self.ecran4.is_none()) else { return };
+        let Some(mut plein) = crate::capture::prendre(self.ecran, self.ecran) else { return };
         let (tx, n, c, garder) = (self.tx_verre.clone(), self.capture_n, self.ctx.clone(), self.garder_plein());
         std::thread::spawn(move || {
-            let Some(mut plein) = crate::capture::prendre(ecran, ecran) else { return };
             plein.coller(&net);
             let e4 = Arc::new(plein.reduite(4));
             let _ = tx.send(MsgVerre::Ecran(n, e4, None, garder.then(|| Arc::new(plein))));
@@ -1974,6 +2255,7 @@ impl App {
         self.verre_barre = None;
         self.verre_accueil = None;
         self.ombre = None;
+        self.fond_pret = None;
         if self.impose.take().is_some() {
             self.hab.imposer_calques(&self.ctx, None);
         }
@@ -2150,6 +2432,7 @@ impl App {
             // Segoe UI Black (+0,9 Mo) : seulement si l'accueil sert. Active à l'image suivante.
             self.affiche = if socle::theme::install_display(&self.ctx) { 1 } else { 3 };
         }
+        self.capturer_ecran();
         self.accueil = true;
         self.apparence = false;
         // Tout l'accueil grandit avec la hauteur de l'écran (maquette de 800 points de haut).
@@ -2232,6 +2515,7 @@ impl App {
         let invite = self.assistant.as_ref().map(|a| a.invite());
         let aide = match self.prefixe.as_deref() {
             _ if invite.is_some() => invite.as_deref().unwrap_or_default(),
+            _ if self.menu.as_ref().is_some_and(|m| m.nom) => tr!("Nom court"),
             _ if self.menu.is_some() => tr!("Action"),
             Some("f") => tr!("Titre"),
             Some("p") => tr!("Jeu"),
@@ -2329,6 +2613,8 @@ impl App {
         let (d, tt) = (self.hab.densite(), self.hab.apparence.taille_texte);
         let rl = (self.rayon() * 0.6).round();
         let projet_choisi = self.res.get(self.i).and_then(|r| r.cle.clone()).filter(|c| c.starts_with("dev:") && !style_action(&self.res[self.i]));
+        // Ctrl tenu : le numéro de chaque ligne (Ctrl+1…9) à la place des touches
+        let numeros = ui.input(|i| i.modifiers.command && !i.modifiers.alt);
         // icônes peintes avec `ui.painter()` : la ligne coupée en bas ne déborde pas sur le pied
         let clip = ui.clip_rect();
         ui.set_clip_rect(zone.intersect(clip));
@@ -2399,12 +2685,14 @@ impl App {
                         let g = socle::ui::trunc(ui, &r.sous, FontId::proportional(12.0), p.muted, max_w);
                         painter.galley(pos2(x, cy + dy_s - g.size().y / 2.0), g, p.muted);
                     }
-                    if epingle && !actif {
+                    if epingle && !actif && !(numeros && k < 9) {
                         socle::icons::paint(&painter, Rect::from_center_size(pos2(row.right() - 22.0, cy), vec2(12.0, 12.0)), socle::icons::Icon::Pin, p.muted);
                     }
                     // touches dessinées à droite de la ligne active : [↵] effet  [Maj ↵] effet
                     let mut touches: Vec<(String, &str)> = vec![];
-                    if actif {
+                    if numeros && k < 9 {
+                        touches.push(((k + 1).to_string(), ""));
+                    } else if actif {
                         if self.confirm == Some(k) {
                             let maj = matches!(r.alt, Some(Action::FermerFenetre { .. }));
                             touches.push((if maj { format!("{} ↵", tr!("Maj")) } else { "↵".into() }, tr!("confirmer")));
@@ -2692,6 +2980,64 @@ impl App {
         }
     }
 
+    /// Dossier des projets (`d <projet>`, accueil). Relu quand la saisie est finie.
+    fn reglage_projets(&mut self, ui: &mut Ui) {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(tr!("Projets")).size(socle::theme::taille::TITRE).strong());
+        ui.add_space(6.0);
+        let id = egui::Id::unique("lanceur-projets");
+        let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| self.s.projets.clone());
+        let bon = t.trim().is_empty() || std::path::Path::new(t.trim().trim_matches('"')).is_dir();
+        let p = self.pal;
+        let rep = ui.add(egui::TextEdit::singleline(&mut t).hint_text(tr!("dossier")).text_color(if bon { p.text } else { p.del }).desired_width(ui.available_width() - 52.0));
+        if rep.changed() {
+            ui.data_mut(|d| d.insert_temp(id, t.clone()));
+        }
+        if rep.lost_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+            let t = t.trim().trim_matches('"').to_string();
+            if bon && t != self.s.projets {
+                self.s.projets = t;
+                sources::choisir_projets(&self.s.projets);
+                self.saver.touch();
+                self.recharger(true);
+            }
+        }
+    }
+
+    /// Ce qui n'est plus proposé (Ctrl+K) : à remontrer. Rien d'affiché tant que rien n'est masqué.
+    fn reglage_masques(&mut self, ui: &mut Ui) {
+        use socle::ui::bouton::Bouton;
+        if self.s.masques.is_empty() {
+            return;
+        }
+        let p = self.pal;
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(tr!("Masqués")).size(socle::theme::taille::TITRE).strong());
+        ui.add_space(4.0);
+        let mut remontrer = None;
+        for (i, c) in self.s.masques.iter().enumerate() {
+            let nom = self.d.items.iter().find(|it| it.cible == *c).map(|it| it.nom.clone()).or_else(|| std::path::Path::new(c).file_stem().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| c.clone());
+            ui.horizontal(|ui| {
+                if Bouton::icone(socle::icons::Icon::Close).invisible(true).hauteur(22.0).infobulle(tr!("Remontrer")).show(ui, &p).clicked() {
+                    remontrer = Some(i);
+                }
+                ui.add(egui::Label::new(nom).truncate());
+            });
+        }
+        if let Some(i) = remontrer {
+            self.s.masques.remove(i);
+            self.saver.touch();
+        }
+    }
+
+    /// Liste des applis où le raccourci se tait (menu de l'icône).
+    pub fn set_silence(&mut self, l: Vec<String>) {
+        self.s.silence = l;
+        self.saver.touch();
+        self.flush();
+    }
+
     pub fn erreur(&mut self, e: String) {
         self.msg = Some((e, true));
     }
@@ -2739,9 +3085,10 @@ impl App {
 
     /// `--action` reçu par l'instance ouverte : exécuté en fond, sans montrer la barre.
     pub fn action_en_fond(&mut self, q: String) {
-        let d = self.d.clone();
-        let s = Settings { appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), derniere: self.s.derniere.clone(), espaces: self.s.espaces.clone(), ..Settings::default() };
+        let d = self.charge.then(|| self.d.clone());
+        let s = Settings { noms: self.s.noms.clone(), masques: self.s.masques.clone(), appris: self.s.appris.clone(), snippets: self.s.snippets.clone(), mots: self.s.mots.clone(), derniere: self.s.derniere.clone(), espaces: self.s.espaces.clone(), ..Settings::default() };
         self.fond(move || {
+            let d = d.unwrap_or_else(|| Arc::new(charger(false))); // reçu avant la fin du démarrage
             let mut retenu = Retenu::default();
             let r = App::action_directe(&d, &s, &q, &mut retenu);
             Evt::Action(r, retenu)
@@ -2749,19 +3096,24 @@ impl App {
     }
 }
 
-/// Garde les 50 dernières recherches, sans doublon. Jamais `;snippet valeurs` : du texte personnel.
 /// Ctrl+1…9 : la touche de la rangée des chiffres, quel que soit le clavier. Sur un clavier français
 /// elle porte « ' » ou « - » : sa place (`physical_key`) compte alors, pas son signe.
 fn chiffre(events: &mut Vec<egui::Event>) -> Option<usize> {
     let rang = |k: &Key| CHIFFRES.iter().position(|c| c == k);
-    let (i, n) = events.iter().enumerate().find_map(|(i, e)| match e {
-        egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if modifiers.command && !modifiers.alt => Some((i, rang(key).or(physical_key.as_ref().and_then(rang))?)),
-        _ => None,
-    })?;
-    events.remove(i);
-    Some(n)
+    let mut choix = None;
+    events.retain(|e| match e {
+        egui::Event::Key { key, physical_key, pressed: true, modifiers, repeat, .. } if modifiers.command && !modifiers.alt => {
+            let n = rang(key).or(physical_key.as_ref().and_then(rang));
+            // touche gardée enfoncée : ni un deuxième choix, ni une confirmation
+            choix = choix.or(n.filter(|_| !repeat));
+            n.is_none()
+        }
+        _ => true,
+    });
+    choix
 }
 
+/// Garde les 50 dernières recherches, sans doublon. Jamais `;snippet valeurs` : du texte personnel.
 fn retenir_recherche(h: &mut Vec<String>, t: &str) {
     let t = t.trim();
     if t.is_empty() || t.starts_with(';') || t.len() > 200 {
@@ -2823,20 +3175,40 @@ fn masque_ombre(w: usize, h: usize, z: [i32; 5], dy: f32, s: f32, force: f32) ->
         let (qx, qy) = ((px - cx).abs() - bx, (py - cy).abs() - by);
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     };
+    let opacite = |px: f32, py: f32| {
+        if dist(px, py - dy) < -0.5 {
+            return 0; // dans la barre : le verre recouvre
+        }
+        let t = ((dist(px, py) + s) / (2.0 * s)).clamp(0.0, 1.0);
+        (force * (1.0 - t * t * (3.0 - 2.0 * t)) * 255.0) as u8
+    };
+    // symétrique, et constante entre les coins : une ligne ne calcule que son bord gauche ; entre
+    // les coins du haut et du bas, les lignes sont toutes pareilles
+    let somme = z[0] as i64 + z[2] as i64;
+    let bord = ((x0 + r.max(s)).ceil() as usize + 1).min(w);
+    let droit = |py: f32| (py - cy).abs() - by <= -1.0 - (s - r).max(0.0);
+    let mut pareille: Option<usize> = None;
     for y in 0..h {
         let py = y as f32 + 0.5;
         if py < y0 + dy - s || py > y1 + dy + s {
             continue;
         }
-        for x in 0..w {
-            let px = x as f32 + 0.5;
-            if dist(px, py - dy) < -0.5 {
-                continue; // dans la barre : le verre recouvre
-            }
-            let d = dist(px, py);
-            let t = ((d + s) / (2.0 * s)).clamp(0.0, 1.0);
-            let a = force * (1.0 - t * t * (3.0 - 2.0 * t));
-            m[y * w + x] = (a * 255.0) as u8;
+        let droite = droit(py) && droit(py - dy);
+        if droite && let Some(l) = pareille {
+            m.copy_within(l * w..(l + 1) * w, y * w);
+            continue;
+        }
+        let ligne = &mut m[y * w..(y + 1) * w];
+        for (x, a) in ligne[..bord].iter_mut().enumerate() {
+            *a = opacite(x as f32 + 0.5, py);
+        }
+        let milieu = opacite((x0 + x1) / 2.0, py);
+        for x in bord..w {
+            let miroir = somme - 1 - x as i64;
+            ligne[x] = if miroir < 0 { opacite(x as f32 + 0.5, py) } else if (miroir as usize) < bord { ligne[miroir as usize] } else { milieu };
+        }
+        if droite {
+            pareille = Some(y);
         }
     }
     m
@@ -2944,6 +3316,14 @@ mod tests {
         }
     }
 
+    /// Une ligne de `en.txt` dont le texte n'est plus dans le code ne sert à rien.
+    #[test]
+    fn anglais_sans_reste() {
+        let code: String = std::fs::read_dir("src").unwrap().flatten().map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
+        let reste: Vec<&str> = EN.lines().filter(|l| !l.starts_with(['#', '@'])).filter_map(|l| l.split_once(" = ")).map(|(k, _)| k).filter(|k| !code.contains(&format!("\"{}\"", k.replace('"', "\\\"")))).collect();
+        assert!(reste.is_empty(), "textes inutiles : {reste:#?}");
+    }
+
     #[test]
     fn ancien_raccourci_win_garde() {
         use socle::ui::raccourcis::{Entree, Raccourci};
@@ -2961,6 +3341,38 @@ mod tests {
         assert_eq!(integr::lire_chiffres("ecran\t5\nconcentre\t3\n"), [Some(5), None, None]);
         assert_eq!(duree(312), "5 h 12");
         assert_eq!(duree(52), "52 min");
+    }
+
+    /// Le calcul rapide de l'ombre (un bord, répété) donne exactement celui de chaque pixel.
+    #[test]
+    fn ombre_pareille_au_calcul_complet() {
+        let naif = |w: usize, h: usize, z: [i32; 5], dy: f32, s: f32, force: f32| {
+            let [x0, y0, x1, y1, r] = z.map(|v| v as f32);
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0 + dy);
+            let (bx, by) = ((x1 - x0) / 2.0 - r, (y1 - y0) / 2.0 - r);
+            let dist = |px: f32, py: f32| {
+                let (qx, qy) = ((px - cx).abs() - bx, (py - cy).abs() - by);
+                qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+            };
+            let mut m = vec![0u8; w * h];
+            for (i, a) in m.iter_mut().enumerate() {
+                let (px, py) = ((i % w) as f32 + 0.5, (i / w) as f32 + 0.5);
+                if py < y0 + dy - s || py > y1 + dy + s || dist(px, py - dy) < -0.5 {
+                    continue;
+                }
+                let t = ((dist(px, py) + s) / (2.0 * s)).clamp(0.0, 1.0);
+                *a = (force * (1.0 - t * t * (3.0 - 2.0 * t)) * 255.0) as u8;
+            }
+            m
+        };
+        for (k, hb) in [(1.0f32, 542), (1.0, 104), (1.5, 700), (1.25, 333), (2.0, 900)] {
+            let e = |v: f32| (v * k).round() as i32;
+            for r in [0, 8, 20, 32] {
+                let (w, h) = (e(764.0) as usize, (e(32.0) + hb + e(80.0)) as usize);
+                let z = [e(32.0), e(32.0), e(732.0), e(32.0) + hb, e(r as f32)];
+                assert!(masque_ombre(w, h, z, 18.0 * k, 20.0 * k, 0.55) == naif(w, h, z, 18.0 * k, 20.0 * k, 0.55), "échelle {k}, hauteur {hb}, coins {r}");
+            }
+        }
     }
 
     #[test]

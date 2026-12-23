@@ -14,26 +14,27 @@ fn existe(p: PathBuf) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Valeur d'une chaîne de la ressource de version (`VigieCli`, `MemoireCli`…), lue dans les octets
-/// de l'exe : clé UTF-16 + NUL, bourrage, puis la valeur UTF-16 jusqu'au NUL.
+/// Ressource de version d'un exe (quelques Ko) : Windows ne lit qu'elle, jamais tout le fichier.
+fn ressource(exe: &Path) -> Option<Vec<u8>> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW};
+    let w: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let n = GetFileVersionInfoSizeW(w.as_ptr(), std::ptr::null_mut());
+        let mut b = vec![0u8; n as usize];
+        (n > 0 && GetFileVersionInfoW(w.as_ptr(), 0, n, b.as_mut_ptr() as _) != 0).then_some(b)
+    }
+}
+
+/// Valeur d'une chaîne de la ressource de version (`VigieCli`, `MemoireCli`…).
 pub fn marqueur(exe: &Path, cle: &str) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
+    valeur(&ressource(exe)?, cle)
+}
+
+/// Dans les octets de la ressource : clé UTF-16 + NUL, bourrage, puis la valeur UTF-16 jusqu'au NUL.
+fn valeur(b: &[u8], cle: &str) -> Option<String> {
     let k: Vec<u8> = cle.encode_utf16().chain(Some(0)).flat_map(|u| u.to_le_bytes()).collect();
-    // La ressource de version est à la fin de l'exe : on lit d'abord les 4 derniers Mo, tout le fichier seulement ensuite.
-    let mut fichier = std::fs::File::open(exe).ok()?;
-    let taille = fichier.metadata().ok()?.len();
-    let mut b = Vec::new();
-    let mut pos = None;
-    if taille > 4 << 20 && fichier.seek(SeekFrom::End(-(4 << 20))).is_ok() && fichier.read_to_end(&mut b).is_ok() {
-        pos = memfind(&b, &k);
-    }
-    if pos.is_none() {
-        b.clear();
-        fichier.seek(SeekFrom::Start(0)).ok()?;
-        fichier.read_to_end(&mut b).ok()?;
-        pos = memfind(&b, &k);
-    }
-    let pos = pos? + k.len();
+    let pos = memfind(b, &k)? + k.len();
     let mut i = pos;
     while b.get(i..i + 2) == Some(&[0, 0]) {
         i += 2;
@@ -539,7 +540,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
                 CmdFichier::Files(exe) => sysw::open(exe, Some(&format!("/select,\"{}\"", vrai())), None).map(|_| None),
             }
         }
-        Action::Fenetre { .. } | Action::FermerFenetre { .. } | Action::Epingler => Ok(None), // faits par l'app
+        Action::Fenetre { .. } | Action::FermerFenetre { .. } | Action::Epingler | Action::NomCourt | Action::Masquer => Ok(None), // faits par l'app
         Action::Espace(_) => Err(tr!("Depuis la barre seulement").into()),
         Action::Lancer { exe, args } => sysw::lancer(Path::new(exe), args).map(|_| None),
         Action::Sortie { exe, args } => {
@@ -566,6 +567,7 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
         Action::Sys(s) => match s {
             Sys::Verrouiller => sysw::lock().map(|_| None),
             Sys::Veille => sysw::sleep().map(|_| None),
+            Sys::Arret(a) => sysw::arreter(*a).map(|_| None),
             Sys::ViderCorbeille => sysw::empty_recycle_bin().map(|_| None),
             Sys::Volume(v) => crate::audio::set_volume(*v).map(|_| Some(tr!("Volume à {n} %", n = format!("{:.0}", v * 100.0)))),
             Sys::Muet => crate::audio::toggle_mute().map(|m| Some(if m { tr!("Son coupé").into() } else { tr!("Son remis").into() })),
@@ -576,11 +578,19 @@ pub fn executer(a: &Action) -> Result<Option<String>, String> {
     }
 }
 
+fn fichier_taux() -> PathBuf {
+    socle::paths::cache_dir(crate::app::ecriture()).join("taux-bce.xml")
+}
+
+/// Les taux ont plus d'un jour (ou manquent).
+pub fn taux_vieux() -> bool {
+    std::fs::metadata(fichier_taux()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d > Duration::from_secs(86_400))
+}
+
 /// Taux de change BCE : lus dans le cache, rafraîchis une fois par jour par curl.exe (fourni avec Windows).
 pub fn taux(rafraichir: bool) -> crate::calc::Rates {
-    let f = socle::paths::cache_dir(crate::app::ecriture()).join("taux-bce.xml");
-    let vieux = std::fs::metadata(&f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_none_or(|d| d > Duration::from_secs(86_400));
-    if rafraichir && vieux {
+    let f = fichier_taux();
+    if rafraichir && taux_vieux() {
         let curl = env("SystemRoot").unwrap_or_else(|| PathBuf::from("C:\\Windows")).join("System32\\curl.exe");
         if let Ok((0, xml)) = sysw::run_capture(&curl, &["-sSfL", "--max-time", "8", "--proto", "=https", "--", "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"], Duration::from_secs(10)) {
             if crate::calc::parse_ecb(&xml).is_some() {
@@ -597,19 +607,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn marqueur_lu_dans_un_faux_exe() {
-        let d = std::env::temp_dir().join(format!("lanceur-test-marq-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&d);
-        let f = d.join("Faux.exe");
-        let mut b = b"MZ....".to_vec();
+    fn marqueur_lu_dans_la_ressource() {
+        let mut b = b"....".to_vec();
         let u = |s: &str| s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>();
         b.extend(u("VigieCli\0"));
         b.extend([0, 0]);
         b.extend(u("avant-jeu etat-dev couper-dev\0"));
-        std::fs::write(&f, b).unwrap();
-        assert_eq!(marqueur(&f, "VigieCli").as_deref(), Some("avant-jeu etat-dev couper-dev"));
-        assert_eq!(marqueur(&f, "MemoireCli"), None);
-        let _ = std::fs::remove_dir_all(d);
+        assert_eq!(valeur(&b, "VigieCli").as_deref(), Some("avant-jeu etat-dev couper-dev"));
+        assert_eq!(valeur(&b, "MemoireCli"), None);
+        // un vrai exe, par Windows ; un fichier qui n'en est pas un : rien
+        let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
+        assert!(marqueur(cmd, "CompanyName").is_some_and(|m| m.contains("Microsoft")));
+        assert_eq!(marqueur(cmd, "VigieCli"), None);
+        assert_eq!(marqueur(Path::new(r"C:\absent.exe"), "CompanyName"), None);
     }
 
     #[test]
@@ -633,11 +643,22 @@ mod tests {
         f
     }
 
+    /// Un `.bat` lancé sur une machine chargée peut dépasser le délai de l'appli : on réessaie.
+    fn insister<T>(f: impl Fn() -> Vec<T>) -> Vec<T> {
+        let t = std::time::Instant::now();
+        loop {
+            let v = f();
+            if !v.is_empty() || t.elapsed().as_secs() > 30 {
+                return v;
+            }
+        }
+    }
+
     #[test]
     fn formats_lus_dans_la_reponse_de_viewer() {
         let f = faux_viewer("formats", r#"echo {"ext":"mov","targets":[{"ext":"mp4","label":"MP4","detail":"vidéo"},{"ext":"GIF","label":"GIF"}]}"#);
         let apps = Apps { viewer: Some(f.clone()), viewer_convert: true, ..Apps::default() };
-        let v = faire(&Req::Formats("mov".into()), &apps);
+        let v = insister(|| faire(&Req::Formats("mov".into()), &apps));
         assert_eq!(v.iter().map(|r| r.cle.clone().unwrap()).collect::<Vec<_>>(), ["mp4", "gif"]);
         assert_eq!(v[0].titre, "MP4");
         // Viewer muet ou absent : rien, sans erreur.
@@ -660,8 +681,7 @@ mod tests {
     fn snippets_de_clip_noms_et_champs_seulement() {
         let f = faux_viewer("snips", r#"echo {"v":1,"snippets":[{"nom":"signature","champs":["Nom","Lieu"]},{"nom":"mail","champs":[]},{"x":1}]}"#);
         let apps = Apps { memoire: Some(f.clone()), memoire_snippets: true, ..Apps::default() };
-        // un .bat lancé sur une machine chargée peut dépasser le délai : on réessaie
-        let v = (0..4).map(|_| snippets_clip(&apps)).find(|v| !v.is_empty()).unwrap_or_default();
+        let v = insister(|| snippets_clip(&apps));
         assert_eq!(v.len(), 2);
         assert_eq!((v[0].nom.as_str(), v[0].champs.len(), v[1].champs.len()), ("signature", 2, 0));
         assert!(snippets_clip(&Apps::default()).is_empty());
@@ -677,8 +697,7 @@ mod tests {
     fn etat_ecran_de_control_range_sous_ecran() {
         let f = faux_viewer("etat", r#"echo {"centre":{},"ecran":{"niveau":"Nuit","luminosite":20},"son":null}"#);
         let apps = Apps { penombre: Some(f.clone()), penombre_cli: true, ..Apps::default() };
-        // un .bat lancé sur une machine chargée peut dépasser les 800 ms : on réessaie
-        let v = (0..4).map(|_| faire(&Req::PenombreEtat, &apps)).find(|v| !v.is_empty()).unwrap_or_default();
+        let v = insister(|| faire(&Req::PenombreEtat, &apps));
         assert_eq!(v.len(), 1);
         assert!(v[0].sous.contains("20"), "{}", v[0].sous);
         let _ = std::fs::remove_file(f);
