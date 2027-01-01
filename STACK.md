@@ -43,7 +43,7 @@ Version 0.5.0 (socle 0.2.2 : barre refaite au point près d'après la maquette A
 ## 1. But et direction
 - **Rôle** : une barre centrale ouverte par **Alt+Espace** (remplace le menu système de fenêtre). On tape 2 lettres, Entrée.
 - **Cibles** : ouverture < 50 ms, recherche < 5 ms, CPU ≈ 0 au repos.
-- **Vie** : tourne en fond, icône dans la zone de notification (clic : ouvrir ; clic droit : démarrer avec Windows, quitter), démarre avec Windows (entrée `HKCU\…\Run\Lanceur` = `"<exe>" --fond`, écrite par l'exe lui-même au lancement). Un lancement simple reste en fond ; un 2e lancement ouvre la barre.
+- **Vie** : tourne en fond, icône dans la zone de notification (clic : ouvrir ; clic droit : démarrer avec Windows, quitter), ne démarre avec Windows que si la case est cochée (0.17.1 ; entrée `HKCU\…\Run\Lanceur` = `"<exe>" --fond`, écrite par l'exe lui-même au lancement). Un lancement simple reste en fond ; un 2e lancement ouvre la barre.
 - **Accueil plein écran** (0.4.0) : **Alt+Espace une 2e fois** quand la barre est ouverte (ou le bouton « Accueil » du pied, ou la commande « Accueil du Lanceur ») ; Échap revient à la barre, Alt+Espace une 3e fois ferme. Tab reste « compléter ».
 - **Hors périmètre v1** : palette Ctrl+K et F1 (la barre en tient lieu : les commandes d'apparence du socle y apparaissent quand on tape « fond », « apparence », « animations »).
 

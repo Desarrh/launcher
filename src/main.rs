@@ -746,7 +746,7 @@ fn main() {
     app::langue(&settings.langue);
     // Pas depuis un build de dev : Windows relancerait `target\debug` au prochain démarrage.
     if !socle::testmode::enabled() && !cfg!(debug_assertions) {
-        let _ = fond::autostart_set(settings.demarrage);
+        fond::autostart_au_lancement();
     }
     // Les applis et les jeux se lisent en fond : le raccourci répond dès l'ouverture de session.
     let donnees = app::donnees_test();

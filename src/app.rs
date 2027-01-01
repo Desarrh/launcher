@@ -266,7 +266,7 @@ impl Default for Settings {
     fn default() -> Self {
         let mut snippets = BTreeMap::new();
         snippets.insert(tr!("exemple").into(), tr!("Texte copié").into());
-        Settings { demarrage: true, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut(), projets: String::new(), noms: BTreeMap::new(), masques: vec![], silence: vec![], lecture: Default::default() }
+        Settings { demarrage: false, appris: Appris::default(), snippets, mots: crate::mots::defaut(), historique: vec![], derniere: None, maj: Default::default(), langue: String::new(), apparence: apparence_defaut(), epingles: vec![], espaces: vec![], espace_actif: None, bascule: vec![], raccourci_accueil: raccourci_defaut(), raccourci_barre: barre_defaut(), projets: String::new(), noms: BTreeMap::new(), masques: vec![], silence: vec![], lecture: Default::default() }
     }
 }
 

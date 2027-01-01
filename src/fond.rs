@@ -557,9 +557,52 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
     }
 }
 
+/// Au lancement : l'entrée Run fait foi. Absente, elle n'est pas créée (l'utilisateur coche s'il
+/// veut) ; présente (installeur Copper, ancienne version), elle est gardée et vise cet exe.
+pub fn autostart_au_lancement() -> bool {
+    let on = autostart_on();
+    if on {
+        let _ = autostart_set(true);
+    }
+    on
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Première installation : rien n'est ajouté au démarrage de Windows ; une entrée déjà là (case
+    /// de l'installeur, ancienne version) reste, avec le chemin de cet exe. Ruche à part : le vrai
+    /// registre n'est pas touché. Seul, car HKCU est détourné pour tout le processus :
+    /// `cargo test demarrage_seulement_si_demande -- --ignored`.
+    #[test]
+    #[ignore]
+    fn demarrage_seulement_si_demande() {
+        use windows_sys::Win32::System::Registry::*;
+        let z = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let d = std::env::temp_dir().join(format!("copper-ruche-launcher-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        unsafe {
+            let (mut ruche, mut run) = (std::ptr::null_mut(), std::ptr::null_mut());
+            assert_eq!(RegLoadAppKeyW(z(&d.join("r.hiv").to_string_lossy()).as_ptr(), &mut ruche, KEY_ALL_ACCESS, 0, 0), 0);
+            assert_eq!(RegCreateKeyW(ruche, z("Software\\Microsoft\\Windows\\CurrentVersion\\Run").as_ptr(), &mut run), 0);
+            assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, ruche), 0);
+            let vide = (autostart_au_lancement(), autostart_on());
+            let v = z("\"C:\\ancien.exe\" --fond");
+            RegSetValueExW(run, z("Lanceur").as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
+            let garde = autostart_au_lancement();
+            let mut b = [0u16; 1024];
+            let mut n = 2048u32;
+            RegGetValueW(run, std::ptr::null(), z("Lanceur").as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), b.as_mut_ptr() as *mut _, &mut n);
+            RegOverridePredefKey(HKEY_CURRENT_USER, std::ptr::null_mut());
+            RegCloseKey(run);
+            RegCloseKey(ruche);
+            let _ = std::fs::remove_dir_all(&d);
+            assert_eq!(vide, (false, false));
+            let lu = String::from_utf16_lossy(&b[..n as usize / 2 - 1]);
+            assert!(garde && lu == format!("\"{}\" --fond", std::env::current_exe().unwrap().display()), "{lu}");
+        }
+    }
 
     #[test]
     fn jeux_reconnus_a_leur_dossier() {

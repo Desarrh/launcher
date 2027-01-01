@@ -5,7 +5,7 @@
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Launcher page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/lanceur.md)
 
 Keyboard launcher bar for Windows (formerly Lanceur): press **Alt+Space**, type two letters, press Enter.
-Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon, starts with Windows), ~0 % CPU at rest.
+Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon; starting with Windows is a checkbox, off by default), ~0 % CPU at rest.
 
 What it finds and does:
 - **Apps** (Start menu, Microsoft Store apps, and the other Copper apps wherever their folder is), **games** (Steam, Epic, GOG via the Ultimate launcher's library, or Steam/Epic directly), **files and folders** (the Explorateur index if present, otherwise its own light index). Enter opens, Shift+Enter opens the containing folder. An app that is already open is brought to the front; **Ctrl+Enter** starts another instance. **Ctrl+1…9** opens the n-th line (hold Ctrl to see the numbers). **Up** on the empty bar brings back previous searches, **Down** goes back to a more recent one.
