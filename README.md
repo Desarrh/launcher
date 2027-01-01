@@ -4,6 +4,8 @@
 
 Part of [Copper](https://github.com/Desarrh/copper), a set of small Windows apps · [Launcher page with screenshots](https://github.com/Desarrh/copper/blob/main/docs/lanceur.md)
 
+<p align="center"><img src="docs/capture.png" width="800" alt="Launcher"><br><sub>Wallpaper: David Revoy, CC BY 4.0, peppercarrot.com</sub></p>
+
 Keyboard launcher bar for Windows (formerly Lanceur): press **Alt+Space**, type two letters, press Enter.
 Rust + egui, CPU rendering, single portable exe, runs in the background (tray icon; starting with Windows is a checkbox, off by default), ~0 % CPU at rest.
 
